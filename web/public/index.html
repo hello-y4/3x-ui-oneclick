@@ -59,7 +59,7 @@ white-space:pre-wrap;border-radius:14px;border:1px solid var(--border);font-size
 <option value="official">官方最新</option><option value="mirror">本地仓库现有</option></select></div>
 <div><label>REALITY 目标</label><input id="REALITY_DEST" value="aws.amazon.com:443"></div></div>
 <label>Tunnel 版子域名前缀 面板/订阅/节点（空=随机，逗号分隔）</label><input id="subs" placeholder="mb,sub,node">
-<label>Cloudflare API token（空=手动 DNS/证书）</label><input id="CF_API_TOKEN" type="password">
+<label>Cloudflare API token（空=手动 DNS/证书；纯版权限：区域读取+DNS编辑，Tunnel 版再加 Tunnel编辑+Access应用和策略编辑）</label><input id="CF_API_TOKEN" type="password">
 <label>Access 邮箱（Tunnel 全自动时填）</label><input id="ACCESS_EMAIL">
 <label><input type="checkbox" id="RECONFIGURE" style="width:auto"> 已有安装，重新配置（RECONFIGURE=1）</label>
 </fieldset>
