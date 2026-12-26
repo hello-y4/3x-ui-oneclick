@@ -1138,7 +1138,7 @@ v2rayN 订阅: $SUB_BASE/$SUB_PATH/${SUB_ID:-（尚未生成）}
 Clash 订阅:  $SUB_BASE/$CLASH_PATH/${SUB_ID:-（尚未生成）}（含分流规则与 DNS 配置）
 节点域名:   $NODE_HOST（灰云 A -> $PUBLIC_IP）
 节点模式:   $NODE_MODE（端口 $NODE_PORT）
-出口:       ${EXIT_TAG:-direct}（WARP_MODE=$WARP_MODE）
+出口:       ${EXIT_TAG:-direct}（WARP_MODE=$WARP_MODE）${WARP_FAIL:+ 失败原因: $WARP_FAIL}
 路由:       $ROUTING_MODE（完整 10 条）
 客户端 UUID: ${CLIENT_UUID:-（尚未生成）}
 subId:      ${SUB_ID:-（尚未生成）}
