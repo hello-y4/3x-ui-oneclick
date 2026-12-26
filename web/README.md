@@ -70,7 +70,7 @@ npx wrangler deploy
 ## 四、CF Pages 前端 + VPS 后端（可选）
 
 前端 `public/index.html` 放 Cloudflare Pages，后端按上面一/二部署在 VPS 并经 Tunnel 暴露。
-打开 Pages 页面，API 地址填后端域名，ADMIN_TOKEN 填后端定的那个。
+打开 Pages 页面时网址带 `?api=https://后端域名`，ADMIN_TOKEN 填后端定的那个。
 
 ## ADMIN_TOKEN 是什么
 
