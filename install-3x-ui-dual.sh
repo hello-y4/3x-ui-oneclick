@@ -57,7 +57,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.19.0"
+SCRIPT_VERSION="2.20.0"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -529,7 +529,8 @@ prompt_sub_required() { # $1=变量名 $2=提示（自定义填，回车随机�
   fi
   printf -v "$var" '%s' "$val"
 }
-if [[ "$IP_MODE" == 1 ]]; then
+if [[ "$IP_MODE" == 1 || "$MODE" == pure ]]; then
+  # 纯版靠端口区分，一个域名就够，不问前缀
   PANEL_SUB=""; SUB_SUB=""; NODE_SUB=""
 else
   prompt_sub_required PANEL_SUB "面板子域名前缀"
@@ -644,7 +645,7 @@ if [[ -n "${CF_API_TOKEN:-}" ]]; then
   fi
 fi
 
-if [[ "$IP_MODE" == 0 ]]; then
+if [[ "$IP_MODE" == 0 && "$MODE" == tunnel ]]; then
   for _sub in "$PANEL_SUB" "$SUB_SUB" "$NODE_SUB"; do
     [[ "$_sub" =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$ ]] \
       || die "子域名前缀不合法: $_sub"
@@ -661,6 +662,8 @@ case "$XUI_SOURCE" in
 esac
 if [[ "$IP_MODE" == 1 ]]; then
   PANEL_HOST="$PUBLIC_IP"; SUB_HOST="$PUBLIC_IP"; NODE_HOST="$PUBLIC_IP"
+elif [[ "$MODE" == pure ]]; then
+  PANEL_HOST="$DOMAIN"; SUB_HOST="$DOMAIN"; NODE_HOST="$DOMAIN"
 else
   PANEL_HOST="$PANEL_SUB.$DOMAIN"
   SUB_HOST="$SUB_SUB.$DOMAIN"
@@ -826,7 +829,7 @@ cf_api() { # $1=方法 $2=路径 $3=JSON 文件（可空）
   fi
 }
 if [[ -n "${CF_API_TOKEN:-}" ]]; then
-  if [[ "$MODE" == pure ]]; then DNS_HOSTS=("$PANEL_HOST" "$SUB_HOST" "$NODE_HOST")
+  if [[ "$MODE" == pure ]]; then DNS_HOSTS=("$DOMAIN")
   else DNS_HOSTS=("$NODE_HOST"); fi
   for _h in "${DNS_HOSTS[@]}"; do
     log "创建/更新 A 记录 $_h -> $PUBLIC_IP（灰云）"
@@ -949,17 +952,27 @@ if [[ "$IP_MODE" == 1 ]]; then
   chmod 600 /etc/ssl/node/key.pem
   chmod 644 /etc/ssl/node/fullchain.pem
 elif [[ -n "${CF_API_TOKEN:-}" ]]; then
-  log "签发通配证书 *.$DOMAIN（DNS 验证）"
+  if [[ "$MODE" == pure ]]; then
+    log "签发证书 $DOMAIN（DNS 验证）"
+  else
+    log "签发通配证书 *.$DOMAIN（DNS 验证）"
+  fi
   if [[ ! -x /root/.acme.sh/acme.sh ]]; then
     curl -fsSL https://get.acme.sh | sh -s "email=$ACME_EMAIL"
   fi
   /root/.acme.sh/acme.sh --set-default-ca --server letsencrypt
-  CF_Token="$CF_API_TOKEN" CF_Zone_ID="$CF_ZONE_ID" \
-    /root/.acme.sh/acme.sh --issue --dns dns_cf -d "*.$DOMAIN" -d "$DOMAIN" \
-    || [[ -f "/root/.acme.sh/*.$DOMAIN/fullchain.cer" ]] \
-    || die "证书签发失败，检查 CF token 权限（Zone Read + DNS Edit）与 Zone ID"
+  export CF_Token="$CF_API_TOKEN" CF_Zone_ID="$CF_ZONE_ID"
+    if [[ "$MODE" == pure ]]; then
+      /root/.acme.sh/acme.sh --issue --dns dns_cf -d "$DOMAIN" \
+      || [[ -f "/root/.acme.sh/$DOMAIN/fullchain.cer" ]] \
+      || die "证书签发失败，检查 CF token 权限（Zone Read + DNS Edit）与 Zone ID"
+    else
+      /root/.acme.sh/acme.sh --issue --dns dns_cf -d "*.$DOMAIN" -d "$DOMAIN" \
+      || [[ -f "/root/.acme.sh/*.$DOMAIN/fullchain.cer" ]] \
+      || die "证书签发失败，检查 CF token 权限（Zone Read + DNS Edit）与 Zone ID"
+    fi
   mkdir -p /etc/ssl/node
-  /root/.acme.sh/acme.sh --install-cert -d "*.$DOMAIN" \
+  /root/.acme.sh/acme.sh --install-cert -d "$([[ "$MODE" == pure ]] && echo "$DOMAIN" || echo "*.$DOMAIN")" \
     --key-file /etc/ssl/node/key.pem \
     --fullchain-file /etc/ssl/node/fullchain.pem \
     --reloadcmd "systemctl restart x-ui || true"
