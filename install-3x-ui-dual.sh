@@ -56,7 +56,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.26.4"
+SCRIPT_VERSION="2.26.5"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -410,7 +410,7 @@ YAML
 # 由 regMasque 返回 JSON 生成 warp-masque 出站（$1=注册结果文件）
 build_warp_outbound() {
   jq '
-    (.obj // .) as $r
+    ((.obj // .) | if type == "string" then (fromjson? // {}) else . end) as $r
     | ($r.endpoint // "162.159.198.2:443") as $ep
     | (if ($ep | startswith("[")) then
          {host: ($ep | capture("^\\[(?<h>[^]]+)\\](:(?<p>[0-9]+))?$").h),
