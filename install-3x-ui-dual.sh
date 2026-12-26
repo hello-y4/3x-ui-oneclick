@@ -57,7 +57,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.17.1"
+SCRIPT_VERSION="2.18.0"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -606,7 +606,23 @@ prompt_yn() { # $1=变量名 $2=提示 $3=y时值 $4=n时值（回车=y）
 }
 prompt_yn WARP_MODE "出口 y=warp-masque / n=直连" "warp-masque" "direct"
 prompt_yn ROUTING_MODE "服务端路由 y=完整写入 / n=不写" "full" "none"
-prompt XUI_VERSION "3x-ui 版本" "latest"
+if [[ -z "${XUI_VERSION:-}" ]]; then
+  prompt_yn _XUI_VER_CHOICE "3x-ui 版本 y=官方最新 / n=本地现有" "latest" "local"
+  if [[ "$_XUI_VER_CHOICE" == local ]]; then
+    XUI_VERSION="$(curl -fsSL --max-time 15 \
+      https://api.github.com/repos/hello-y4/3x-ui-oneclick/releases/latest \
+      | grep -o '"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | cut -d'"' -f4 || true)"
+    if [[ -n "$XUI_VERSION" ]]; then
+      XUI_SOURCE="mirror"
+      log "本地现有版本: $XUI_VERSION（安装包走本地仓库）"
+    else
+      warn "查不到本地仓库版本，改用官方最新"
+      XUI_VERSION="latest"
+    fi
+  else
+    XUI_VERSION="latest"
+  fi
+fi
 prompt_yn XUI_SOURCE "安装包来源 y=本地仓库 / n=官方" "mirror" "official"
 [[ "$IP_MODE" == 1 ]] || prompt ACME_EMAIL "acme.sh 邮箱" "admin@$DOMAIN"
 if [[ "$MODE" == tunnel ]]; then
@@ -955,7 +971,7 @@ XUI_MIRROR="${XUI_MIRROR:-hello-y4/3x-ui-oneclick}"
 [[ "$XUI_SOURCE" == official ]] && XUI_MIRROR="none"
 if [[ "$XUI_VERSION" == latest ]]; then
   XUI_VERSION="$(curl -fsSL --max-time 15 https://api.github.com/repos/MHSanaei/3x-ui/releases/latest \
-    | jq -r '.tag_name // empty' 2>/dev/null || true)"
+    | grep -o '"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 | cut -d'"' -f4 || true)"
   if [[ -z "$XUI_VERSION" ]]; then
     [[ "$XUI_MIRROR" != none ]] || die "获取 3x-ui 最新版本失败"
     warn "官方版本查询失败，改用镜像仓库最新 Release"
