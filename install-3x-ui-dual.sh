@@ -56,7 +56,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.26.7"
+SCRIPT_VERSION="2.26.8"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -1508,8 +1508,14 @@ curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg \
   >/usr/share/keyrings/cloudflare-main.gpg
 echo 'deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main' \
   >/etc/apt/sources.list.d/cloudflared.list
-apt-get update -y
-apt-get install -y -o Dpkg::Options::=--force-confold cloudflared
+if ! apt-get update -y || ! apt-get install -y -o Dpkg::Options::=--force-confold cloudflared; then
+  warn "apt 源安装 cloudflared 失败，改直装 .deb"
+  _cf_arch="amd64"; [[ "$(dpkg --print-architecture)" == arm64 ]] && _cf_arch="arm64"
+  curl -fsSL -o "$TMPDIR_WORK/cloudflared.deb" \
+    "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-${_cf_arch}.deb"
+  dpkg -i "$TMPDIR_WORK/cloudflared.deb" || apt-get install -f -y
+fi
+command -v cloudflared >/dev/null || die "cloudflared 安装失败"
 if [[ -n "${TUNNEL_TOKEN:-}" ]]; then
   if systemctl cat cloudflared >/dev/null 2>&1; then
     if [[ "${REPLACE_TUNNEL:-0}" == 1 ]]; then
