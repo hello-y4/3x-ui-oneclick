@@ -49,6 +49,10 @@ button.ghost{background:var(--mint-100);color:var(--ink);margin-top:10px}
 <label>允许对接的 Pages 域名（空=不对接，只同源）</label><input id="allowedOrigin" placeholder="https://xxx.pages.dev">
 <label>搭建脚本地址（空=官方仓库默认）</label><input id="scriptUrl" placeholder="https://raw.githubusercontent.com/hello-y4/3x-ui-oneclick/main/install-3x-ui-dual.sh">
 </fieldset>
+<fieldset><legend>部署日志</legend>
+<button id="load_logs" class="ghost" style="margin:0 0 10px">刷新日志</button>
+<div id="logs" style="background:#07231d;color:#cdeedd;padding:14px;height:380px;overflow:auto;white-space:pre-wrap;border-radius:14px;font-size:13px">点刷新日志查看</div>
+</fieldset>
 <button id="save">保存设置</button>
 <p id="msg"></p>
 </div>
@@ -106,6 +110,14 @@ async function setPass(pw){
 $("save_pass").onclick=()=>{
   if($("new_pass").value.length<8){$("msg").textContent="密码至少 8 位";return;}
   setPass($("new_pass").value);
+};
+$("load_logs").onclick=async()=>{
+  const r=await fetch("/api/jobs",{headers:{"x-admin-token":token}});
+  const list=await r.json().catch(()=>[]);
+  $("logs").textContent=list.length
+    ? list.map(j=>"== "+j.host+" ["+j.status+"] ==\n"+j.log).join("\n")
+    : "暂无部署记录";
+  $("logs").scrollTop=$("logs").scrollHeight;
 };
 $("restart").onclick=async()=>{
   await $("save").onclick();

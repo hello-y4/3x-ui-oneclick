@@ -211,7 +211,7 @@ const handler = (req, res) => {
     loginFailed(req);
     return json(res, 401, { error: "密码不对" });
   }
-  const adminOnly = ["/api/settings", "/api/password", "/api/restart"];
+  const adminOnly = ["/api/settings", "/api/password", "/api/restart", "/api/jobs"];
   if (adminOnly.includes(url.pathname) && !authed(req)) {
     return json(res, 401, { error: "请先登录后台" });
   }
@@ -274,13 +274,26 @@ const handler = (req, res) => {
     });
     return;
   }
+  if (req.method === "GET" && url.pathname === "/api/jobs") {
+    return json(res, 200, [...jobs.values()].map((j) => ({
+      id: j.id, host: j.host, status: j.status, log: j.log,
+    })).reverse());
+  }
+  const ms = url.pathname.match(/^\/api\/jobs\/([\w-]+)\/status$/);
+  if (req.method === "GET" && ms) {
+    const job = jobs.get(ms[1]);
+    if (!job) return json(res, 404, { error: "任务不存在或已过期" });
+    if (url.searchParams.get("t") !== job.token) {
+      return json(res, 401, { error: "令牌不对" });
+    }
+    const lines = job.log.split("\n").filter(Boolean).length;
+    return json(res, 200, { status: job.status, lines });
+  }
   const m = url.pathname.match(/^\/api\/jobs\/([\w-]+)\/log$/);
   if (req.method === "GET" && m) {
     const job = jobs.get(m[1]);
     if (!job) return json(res, 404, { error: "任务不存在或已过期" });
-    if (url.searchParams.get("t") !== job.token) {
-      return json(res, 401, { error: "日志令牌不对" });
-    }
+    if (!authed(req)) return json(res, 401, { error: "日志在后台看" });
     res.writeHead(200, {
       "Content-Type": "text/event-stream",
       "Cache-Control": "no-cache",

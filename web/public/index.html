@@ -65,7 +65,7 @@ white-space:pre-wrap;border-radius:14px;border:1px solid var(--border);font-size
 <label><input type="checkbox" id="RECONFIGURE" style="width:auto"> 已有安装，重新配置（RECONFIGURE=1）</label>
 </fieldset>
 <button id="go">开始部署</button>
-<h3>日志</h3><div id="log"></div>
+<h3>进度</h3><div style="background:var(--mint-100);border-radius:10px;height:18px;overflow:hidden"><div id="bar" style="height:100%;width:0;background:linear-gradient(90deg,var(--mint-500),#14705c);transition:width .5s"></div></div><p id="prog" style="color:var(--muted)">未开始</p>
 <script>
 const $=id=>document.getElementById(id);
 let base=(new URLSearchParams(location.search).get("api")||"").replace(/\/$/,"");
@@ -80,29 +80,33 @@ $("go").onclick=async()=>{
   const subs=$("subs").value.split(",").map(s=>s.trim());
   if(subs[0])env.PANEL_SUB=subs[0]; if(subs[1])env.SUB_SUB=subs[1]; if(subs[2])env.NODE_SUB=subs[2];
   if($("RECONFIGURE").checked)env.RECONFIGURE="1";
-  $("log").textContent="提交中…\n";
+  $("prog").textContent="提交中…";$("bar").style.width="5%";
   const r=await fetch(base+"/api/deploy",{method:"POST",
     headers:{"Content-Type":"application/json"},
     body:JSON.stringify({ssh:{host:$("ssh_host").value,port:$("ssh_port").value,
       username:$("ssh_user").value,password:$("ssh_pass").value,privateKey:$("ssh_key").value},env})});
   if((r.headers.get("content-type")||"").includes("text/plain")){
-    // Worker 版：直接流式日志
-    const reader=r.body.getReader(),dec=new TextDecoder();$("log").textContent="";
+    // Worker 版：只数行数显示进度，不显示日志
+    const reader=r.body.getReader();let lines=0;
+    $("prog").textContent="部署中…";
     while(true){const{done,value}=await reader.read();if(done)break;
-      $("log").textContent+=dec.decode(value,{stream:true});
-      $("log").scrollTop=$("log").scrollHeight;}
+      lines+=new TextDecoder().decode(value).split("\n").length;
+      $("bar").style.width=Math.min(95,5+lines)+"%";}
+    $("bar").style.width="100%";$("prog").textContent="完成，详情看后台日志";
     return;
   }
   const j=await r.json();
-  if(!r.ok){$("log").textContent="错误: "+(j.error||r.status);return;}
-  const resp=await fetch(base+"/api/jobs/"+j.jobId+"/log?t="+j.jobToken);
-  const reader=resp.body.getReader(),dec=new TextDecoder();let buf="";
-  $("log").textContent="";
-  while(true){const{done,value}=await reader.read();if(done)break;
-    buf+=dec.decode(value,{stream:true});
-    const parts=buf.split("\n\n");buf=parts.pop();
-    for(const p of parts){if(p.startsWith("data: ")){
-      $("log").textContent+=JSON.parse(p.slice(6));
-      $("log").scrollTop=$("log").scrollHeight;}}}
+  if(!r.ok){$("prog").textContent="错误: "+(j.error||r.status);$("bar").style.width="0";return;}
+  $("prog").textContent="部署中…";
+  const timer=setInterval(async()=>{
+    try{
+      const st=await (await fetch(base+"/api/jobs/"+j.jobId+"/status?t="+j.jobToken)).json();
+      $("bar").style.width=(st.status==="running"?Math.min(95,5+st.lines):100)+"%";
+      if(st.status!=="running"){
+        clearInterval(timer);
+        $("prog").textContent=st.status==="done"?"部署完成，详情看后台日志":"部署失败，详情看后台日志";
+      }
+    }catch{clearInterval(timer);}
+  },2000);
 };
 </script></body></html>
