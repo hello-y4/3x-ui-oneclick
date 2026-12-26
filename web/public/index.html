@@ -49,7 +49,6 @@ white-space:pre-wrap;border-radius:14px;border:1px solid var(--border);font-size
 <option value="hy2">单一 Hysteria2</option><option value="none">不建节点</option></select></div></div>
 <div class="row"><div><label>面板路径（空=随机）</label><input id="BASE_PATH"></div>
 <div><label>订阅路径</label><input id="SUB_PATH" value="sub"></div></div>
-<div class="row"><div><label>Clash 订阅路径（含分流）</label><input id="CLASH_PATH" value="clash"></div><div></div></div>
 <div class="row"><div><label>面板用户名（空=随机）</label><input id="PANEL_USER"></div>
 <div><label>面板密码（空=随机）</label><input id="PANEL_PASS" type="password"></div></div>
 <div class="row"><div><label>出口</label><select id="WARP_MODE">
@@ -71,7 +70,7 @@ const $=id=>document.getElementById(id);
 const base=(new URLSearchParams(location.search).get("api")||"").replace(/\/$/,"");
 $("go").onclick=async()=>{
   const env={};
-  for(const k of ["MODE","DOMAIN","PANEL_PORT","SUB_PORT","NODE_PORT","NODE_MODE","BASE_PATH","SUB_PATH","CLASH_PATH","PANEL_USER","PANEL_PASS","WARP_MODE","ROUTING_MODE","XUI_SOURCE","REALITY_DEST","CF_API_TOKEN","ACCESS_EMAIL"]){
+  for(const k of ["MODE","DOMAIN","PANEL_PORT","SUB_PORT","NODE_PORT","NODE_MODE","BASE_PATH","SUB_PATH","PANEL_USER","PANEL_PASS","WARP_MODE","ROUTING_MODE","XUI_SOURCE","REALITY_DEST","CF_API_TOKEN","ACCESS_EMAIL"]){
     if($(k).value) env[k]=$(k).value;
   }
   const subs=$("subs").value.split(",").map(s=>s.trim());
