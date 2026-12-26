@@ -64,6 +64,7 @@ white-space:pre-wrap;border-radius:14px;border:1px solid var(--border);font-size
 <label>Access 邮箱（Tunnel 全自动时填）</label><input id="ACCESS_EMAIL">
 <label><input type="checkbox" id="RECONFIGURE" style="width:auto"> 已有安装，重新配置（RECONFIGURE=1）</label>
 </fieldset>
+<button id="test" style="background:var(--mint-100);color:var(--ink);box-shadow:none;margin-bottom:10px">测试 SSH 连接</button>
 <button id="go">开始部署</button>
 <div id="progress" style="display:none;margin-top:18px">
 <div style="display:flex;justify-content:space-between;align-items:center">
@@ -78,8 +79,26 @@ let base=(new URLSearchParams(location.search).get("api")||"").replace(/\/$/,"")
 fetch(base+"/api/public-config").then(r=>r.json()).then(j=>{
   if(!base&&j.apiBase) base=j.apiBase;
 }).catch(()=>{});
+const REMEMBER=["ssh_host","ssh_port","ssh_user","MODE","DOMAIN","PANEL_PORT","SUB_PORT","NODE_PORT","NODE_MODE","BASE_PATH","SUB_PATH","PANEL_USER","WARP_MODE","ROUTING_MODE","XUI_SOURCE","REALITY_DEST","subs","ACCESS_EMAIL"];
+try{const saved=JSON.parse(localStorage.params||"{}");
+  for(const k of REMEMBER) if(saved[k]&&$(k)) $(k).value=saved[k];}catch{}
+function remember(){const o={};for(const k of REMEMBER) o[k]=$(k).value;
+  localStorage.params=JSON.stringify(o);}
+$("test").onclick=async()=>{
+  remember();
+  $("test").textContent="测试中…";
+  try{
+    const r=await fetch(base+"/api/test-ssh",{method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({ssh:{host:$("ssh_host").value,port:$("ssh_port").value,
+        username:$("ssh_user").value,password:$("ssh_pass").value,privateKey:$("ssh_key").value}})});
+    const j=await r.json().catch(()=>({}));
+    $("test").textContent=r.ok?"SSH 连接成功":"SSH 失败: "+(j.error||r.status);
+  }catch(e){$("test").textContent="SSH 失败: "+e.message;}
+};
 function setBar(p){$("bar").style.width=p+"%";$("pct").textContent=p+"%";}
 $("go").onclick=async()=>{
+  remember();
   const env={};
   for(const k of ["MODE","DOMAIN","PANEL_PORT","SUB_PORT","NODE_PORT","NODE_MODE","BASE_PATH","SUB_PATH","PANEL_USER","PANEL_PASS","WARP_MODE","ROUTING_MODE","XUI_SOURCE","REALITY_DEST","CF_API_TOKEN","ACCESS_EMAIL"]){
     if($(k).value) env[k]=$(k).value;

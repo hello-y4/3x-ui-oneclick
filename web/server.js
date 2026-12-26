@@ -73,6 +73,28 @@ try {
     settings = { ...settings, ...JSON.parse(raw) };  // 旧明文，下次保存转加密
   }
 } catch {}
+const JOBS_FILE = path.join(__dirname, "jobs.enc");
+function saveJobs() {
+  try {
+    const data = [...jobs.values()].filter((j) => j.status !== "running")
+      .slice(-20).map((j) => ({ id: j.id, host: j.host, status: j.status, log: j.log }));
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv("aes-256-gcm", settingsKey, iv);
+    const enc = Buffer.concat([cipher.update(JSON.stringify(data)), cipher.final()]);
+    fs.writeFileSync(JOBS_FILE,
+      ["enc", iv.toString("hex"), cipher.getAuthTag().toString("hex"),
+       enc.toString("hex")].join("$"), { mode: 0o600 });
+  } catch {}
+}
+try {
+  const raw = fs.readFileSync(JOBS_FILE, "utf8").trim();
+  const [, iv, tag, data] = raw.split("$");
+  const decipher = crypto.createDecipheriv("aes-256-gcm", settingsKey, Buffer.from(iv, "hex"));
+  decipher.setAuthTag(Buffer.from(tag, "hex"));
+  const list = JSON.parse(Buffer.concat(
+    [decipher.update(Buffer.from(data, "hex")), decipher.final()]).toString());
+  for (const j of list) jobs.set(j.id, { ...j, token: "", clients: new Set() });
+} catch {}
 function saveSettings() {
   try {
     const iv = crypto.randomBytes(12);
@@ -127,7 +149,7 @@ function startJob(cfg) {
     emit(`\n[结束] ${status}\n`);
     for (const res of job.clients) res.end();
     job.clients.clear();
-    setTimeout(() => jobs.delete(id), 30 * 60 * 1000);
+    saveJobs();
   };
 
   const env = { ASSUME_YES: "1", ...(settings.defaults || {}) };
@@ -211,7 +233,7 @@ const handler = (req, res) => {
     loginFailed(req);
     return json(res, 401, { error: "密码不对" });
   }
-  const adminOnly = ["/api/settings", "/api/password", "/api/restart", "/api/jobs"];
+  const adminOnly = ["/api/settings", "/api/password", "/api/restart", "/api/jobs", "/api/update"];
   if (adminOnly.includes(url.pathname) && !authed(req)) {
     return json(res, 401, { error: "请先登录后台" });
   }
@@ -255,6 +277,37 @@ const handler = (req, res) => {
     return;
   }
 
+  if (req.method === "POST" && url.pathname === "/api/update") {
+    const { exec } = require("child_process");
+    exec("git -C " + path.join(__dirname, "..") + " pull && npm install --omit=dev",
+      { cwd: __dirname, timeout: 120000 }, (err, stdout, stderr) => {
+        json(res, err ? 500 : 200, { ok: !err, log: (stdout + stderr).slice(-2000) });
+        if (!err) setTimeout(() => process.exit(0), 500);
+      });
+    return;
+  }
+  if (req.method === "POST" && url.pathname === "/api/test-ssh") {
+    let body = "";
+    req.on("data", (d) => { body += d; if (body.length > 200000) req.destroy(); });
+    req.on("end", () => {
+      let cfg;
+      try { cfg = JSON.parse(body); } catch { return json(res, 400, { error: "JSON 格式不对" }); }
+      if (!cfg.ssh?.host || (!cfg.ssh.password && !cfg.ssh.privateKey)) {
+        return json(res, 400, { error: "SSH 主机和密码/私钥必填" });
+      }
+      const conn = new Client();
+      conn.on("ready", () => { conn.end(); json(res, 200, { ok: true }); });
+      conn.on("error", (e) => json(res, 400, { error: e.message }));
+      conn.connect({
+        host: cfg.ssh.host, port: Number(cfg.ssh.port || 22),
+        username: cfg.ssh.username || "root",
+        password: cfg.ssh.password || undefined,
+        privateKey: cfg.ssh.privateKey || undefined,
+        readyTimeout: 15000,
+      });
+    });
+    return;
+  }
   if (req.method === "POST" && url.pathname === "/api/deploy") {
     let body = "";
     req.on("data", (d) => { body += d; if (body.length > 200000) req.destroy(); });

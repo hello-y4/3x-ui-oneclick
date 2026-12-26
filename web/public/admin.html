@@ -44,13 +44,16 @@ button.ghost{background:var(--mint-100);color:var(--ink);margin-top:10px}
 <fieldset><legend>服务</legend>
 <label>端口（改后保存并重启生效，空=8443/环境变量）</label><input id="port" type="number" placeholder="8443">
 <button id="restart" class="ghost">重启服务</button>
+<button id="update" class="ghost">一键更新（git pull + 重启）</button>
 </fieldset>
 <fieldset><legend>脚本</legend>
 <label>允许对接的 Pages 域名（空=不对接，只同源）</label><input id="allowedOrigin" placeholder="https://xxx.pages.dev">
 <label>搭建脚本地址（空=官方仓库默认）</label><input id="scriptUrl" placeholder="https://raw.githubusercontent.com/hello-y4/3x-ui-oneclick/main/install-3x-ui-dual.sh">
 </fieldset>
 <fieldset><legend>部署日志</legend>
-<button id="load_logs" class="ghost" style="margin:0 0 10px">刷新日志</button>
+<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px">
+<button id="load_logs" class="ghost" style="margin:0">刷新日志</button>
+<button id="copy_logs" class="ghost" style="margin:0">复制日志</button></div>
 <div id="logs" style="background:#07231d;color:#cdeedd;padding:14px;height:380px;overflow:auto;white-space:pre-wrap;border-radius:14px;font-size:13px">点刷新日志查看</div>
 </fieldset>
 <button id="save">保存设置</button>
@@ -118,6 +121,16 @@ $("load_logs").onclick=async()=>{
     ? list.map(j=>"== "+j.host+" ["+j.status+"] ==\n"+j.log).join("\n")
     : "暂无部署记录";
   $("logs").scrollTop=$("logs").scrollHeight;
+};
+$("copy_logs").onclick=async()=>{
+  await navigator.clipboard.writeText($("logs").textContent);
+  $("msg").textContent="日志已复制";
+};
+$("update").onclick=async()=>{
+  $("msg").textContent="更新中…";
+  const r=await fetch("/api/update",{method:"POST",headers:{"x-admin-token":token}});
+  const j=await r.json().catch(()=>({}));
+  $("msg").textContent=j.ok?"更新完成，重启中":("更新失败: "+(j.log||""));
 };
 $("restart").onclick=async()=>{
   await $("save").onclick();
