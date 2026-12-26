@@ -57,7 +57,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.16.0"
+SCRIPT_VERSION="2.17.0"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -589,10 +589,25 @@ prompt REALITY_DEST "REALITY 目标（域名或 域名:端口）" "aws.amazon.co
 [[ "$REALITY_DEST" == *:* ]] || REALITY_DEST="$REALITY_DEST:443"
 prompt REALITY_SNI "REALITY SNI" "${REALITY_DEST%:*}"
 [[ -n "$REALITY_SNI" ]] || REALITY_SNI="${REALITY_DEST%:*}"
-prompt WARP_MODE "出口 warp-masque/直连(direct)" "warp-masque"
-prompt ROUTING_MODE "服务端路由 full/none" "full"
+prompt_yn() { # $1=变量名 $2=提示 $3=y时值 $4=n时值（回车=y）
+  local var="$1" text="$2" yval="$3" nval="$4" val=""
+  if [[ -n "${!var:-}" ]]; then return; fi
+  if [[ -t 0 ]]; then
+    while true; do
+      read -r -p "$text [Y/n]: " val || true
+      case "${val:-y}" in
+        y|Y) printf -v "$var" '%s' "$yval"; return ;;
+        n|N) printf -v "$var" '%s' "$nval"; return ;;
+        *) echo "  请输入 y 或 n" ;;
+      esac
+    done
+  fi
+  printf -v "$var" '%s' "$yval"
+}
+prompt_yn WARP_MODE "出口用 warp-masque（n=直连）" "warp-masque" "direct"
+prompt_yn ROUTING_MODE "写入完整服务端路由（n=不写）" "full" "none"
 prompt XUI_VERSION "3x-ui 版本" "latest"
-prompt XUI_SOURCE "安装包来源 mirror(本地仓库)/official(官方)" "mirror"
+prompt_yn XUI_SOURCE "安装包用本地仓库（n=官方）" "mirror" "official"
 [[ "$IP_MODE" == 1 ]] || prompt ACME_EMAIL "acme.sh 邮箱" "admin@$DOMAIN"
 if [[ "$MODE" == tunnel ]]; then
   prompt_secret TUNNEL_TOKEN "Cloudflare Tunnel token"
