@@ -57,7 +57,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.18.0"
+SCRIPT_VERSION="2.19.0"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -621,9 +621,9 @@ if [[ -z "${XUI_VERSION:-}" ]]; then
     fi
   else
     XUI_VERSION="latest"
+    XUI_SOURCE="official"
   fi
 fi
-prompt_yn XUI_SOURCE "安装包来源 y=本地仓库 / n=官方" "mirror" "official"
 [[ "$IP_MODE" == 1 ]] || prompt ACME_EMAIL "acme.sh 邮箱" "admin@$DOMAIN"
 if [[ "$MODE" == tunnel ]]; then
   prompt_secret TUNNEL_TOKEN "Cloudflare Tunnel token"
@@ -653,6 +653,7 @@ fi
 case "${UDP443_MODE:-warp}" in warp|block) ;; *) die "UDP443_MODE 只能是 warp/block" ;; esac
 [[ "$XUI_VERSION" == latest || "$XUI_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
   || die "XUI_VERSION 格式应为 latest 或 vX.Y.Z"
+XUI_SOURCE="${XUI_SOURCE:-mirror}"
 case "$XUI_SOURCE" in
   mirror|本地仓库) XUI_SOURCE="mirror" ;;
   official|官方) XUI_SOURCE="official" ;;
