@@ -56,7 +56,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.26.3"
+SCRIPT_VERSION="2.26.4"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -812,6 +812,16 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
 apt-get install -y -o Dpkg::Options::=--force-confold curl wget tar jq python3 ca-certificates iproute2 openssl cron iptables socat
 systemctl enable --now cron >/dev/null 2>&1 || true
+# ---------- 公网 IP（建 A 记录/汇总要用） ----------
+if [[ -z "${PUBLIC_IP:-}" ]]; then
+  PUBLIC_IP="$(curl -4 -fsS --max-time 10 https://api.ipify.org || true)"
+  [[ -n "$PUBLIC_IP" ]] || PUBLIC_IP="$(curl -4 -fsS --max-time 10 https://icanhazip.com || true)"
+fi
+if [[ -n "${CF_API_TOKEN:-}" && ! "$PUBLIC_IP" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  die "探测不到公网 IPv4，请用 PUBLIC_IP= 指定"
+fi
+PUBLIC_IP="${PUBLIC_IP:-未知}"
+
 # ---------- Cloudflare DNS：节点灰云 A 记录 ----------
 cf_api() { # $1=方法 $2=路径 $3=JSON 文件（可空）
   local method="$1" path="$2" data="${3:-}"
