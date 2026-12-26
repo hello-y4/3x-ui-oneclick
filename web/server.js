@@ -12,12 +12,10 @@ const HOST = process.env.HOST || "127.0.0.1";
 // 登录密码：LOGIN_PASSWORD 环境变量自定义；没有就读/写 token 文件自动生成，重启不变
 const TOKEN_FILE = process.env.TOKEN_FILE || path.join(__dirname, ".admin-token");
 let LOGIN_PASSWORD = process.env.LOGIN_PASSWORD || process.env.ADMIN_TOKEN || "";
+let SETUP_REQUIRED = false;
 if (!LOGIN_PASSWORD) {
-  try { LOGIN_PASSWORD = fs.readFileSync(TOKEN_FILE, "utf8").trim(); } catch {}
-  if (!LOGIN_PASSWORD) {
-    LOGIN_PASSWORD = crypto.randomBytes(24).toString("hex");
-    try { fs.writeFileSync(TOKEN_FILE, LOGIN_PASSWORD, { mode: 0o600 }); } catch {}
-  }
+  try { LOGIN_PASSWORD = fs.readFileSync(TOKEN_FILE, "utf8").trim(); }
+  catch { SETUP_REQUIRED = true; }  // 首次运行：网页设置密码（空文件=不用密码）
 }
 const SCRIPT_URL =
   process.env.SCRIPT_URL ||
@@ -38,6 +36,7 @@ function json(res, code, obj) {
   res.end(JSON.stringify(obj));
 }
 function authed(req) {
+  if (!LOGIN_PASSWORD) return true;  // 未设密码
   const t = req.headers["x-admin-token"] || "";
   return t.length === LOGIN_PASSWORD.length &&
     crypto.timingSafeEqual(Buffer.from(t), Buffer.from(LOGIN_PASSWORD));
@@ -111,6 +110,24 @@ const server = http.createServer((req, res) => {
     return res.end(fs.readFileSync(path.join(__dirname, "public", "index.html")));
   }
   if (!url.pathname.startsWith("/api/")) return json(res, 404, { error: "not found" });
+  if (req.method === "GET" && url.pathname === "/api/status") {
+    return json(res, 200, { setup: SETUP_REQUIRED, auth: !!LOGIN_PASSWORD });
+  }
+  if (req.method === "POST" && url.pathname === "/api/setup") {
+    if (!SETUP_REQUIRED) return json(res, 400, { error: "已设置过" });
+    let body = "";
+    req.on("data", (d) => { body += d; if (body.length > 10000) req.destroy(); });
+    req.on("end", () => {
+      let pw = "";
+      try { pw = JSON.parse(body).password || ""; } catch {}
+      if (pw && pw.length < 8) return json(res, 400, { error: "密码至少 8 位" });
+      LOGIN_PASSWORD = pw;
+      SETUP_REQUIRED = false;
+      try { fs.writeFileSync(TOKEN_FILE, pw, { mode: 0o600 }); } catch {}
+      json(res, 200, { ok: true });
+    });
+    return;
+  }
   if (req.method === "POST" && url.pathname === "/api/login") {
     return authed(req) ? json(res, 200, { ok: true })
                        : json(res, 401, { error: "密码不对" });
@@ -149,5 +166,5 @@ const server = http.createServer((req, res) => {
 });
 server.listen(PORT, HOST, () => {
   console.log(`3x-ui Web UI: http://${HOST}:${PORT}`);
-  console.log("登录密码: " + LOGIN_PASSWORD);
+  console.log(SETUP_REQUIRED ? "首次运行：打开网页设置登录密码" : "登录密码: " + (LOGIN_PASSWORD || "（未设置）"));
 });

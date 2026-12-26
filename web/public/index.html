@@ -32,10 +32,10 @@ white-space:pre-wrap;border-radius:14px;border:1px solid var(--border);font-size
 </style></head><body>
 <div id="login">
 <header style="text-align:center"><h1 style="margin:0;font-size:28px">3x-ui 一键搭建</h1>
-<p style="color:var(--muted)">请输入登录密码</p></header>
+<p style="color:var(--muted)" id="login_hint">请输入登录密码</p></header>
 <fieldset><label>密码</label><input id="login_pass" type="password">
 <p id="login_err" style="color:#c0392b;min-height:1.2em"></p>
-<button id="login_btn">登录</button></fieldset>
+<button id="login_btn">登录</button><button id="skip_btn" style="display:none;margin-top:10px;background:var(--mint-100);color:var(--ink)">不用密码，直接进入</button></fieldset>
 </div>
 <div id="app">
 <header style="text-align:center;margin:8px 0 4px"><h1 style="margin:0;font-size:28px">3x-ui 一键搭建</h1><p style="color:var(--muted);margin:6px 0 0">填 SSH 和参数，远程部署到目标 VPS</p></header>
@@ -84,11 +84,39 @@ async function tryLogin(pw){
     $("login").style.display="none";$("app").style.display="block";return true;}
   return false;
 }
+let setupMode=false;
+async function doSetup(pw){
+  const r=await fetch(base+"/api/setup",{method:"POST",
+    headers:{"Content-Type":"application/json"},body:JSON.stringify({password:pw})});
+  const j=await r.json().catch(()=>({}));
+  if(!r.ok){$("login_err").textContent=j.error||"设置失败";return;}
+  token=pw;localStorage.login_token=pw;
+  $("login").style.display="none";$("app").style.display="block";
+}
 $("login_btn").onclick=async()=>{
-  if(!await tryLogin($("login_pass").value)) $("login_err").textContent="密码不对";
+  const pw=$("login_pass").value;
+  if(setupMode){
+    if(pw.length<8){$("login_err").textContent="密码至少 8 位，或点不用密码";return;}
+    return doSetup(pw);
+  }
+  if(!await tryLogin(pw)) $("login_err").textContent="密码不对";
 };
+$("skip_btn").onclick=()=>doSetup("");
 $("login_pass").onkeydown=e=>{if(e.key==="Enter")$("login_btn").click();};
-if(token) tryLogin(token);
+(async()=>{
+  try{
+    const st=await (await fetch(base+"/api/status")).json();
+    if(st.setup){
+      setupMode=true;
+      $("login_hint").textContent="首次使用：设置登录密码（至少 8 位）";
+      $("login_btn").textContent="设置密码并进入";
+      $("skip_btn").style.display="block";
+      return;
+    }
+    if(!st.auth){$("login").style.display="none";$("app").style.display="block";return;}
+  }catch{}
+  if(token) tryLogin(token);
+})();
 $("go").onclick=async()=>{
   const env={};
   for(const k of ["MODE","DOMAIN","PANEL_PORT","SUB_PORT","NODE_PORT","NODE_MODE","BASE_PATH","SUB_PATH","PANEL_USER","PANEL_PASS","WARP_MODE","ROUTING_MODE","XUI_SOURCE","REALITY_DEST","CF_API_TOKEN","ACCESS_EMAIL"]){
