@@ -57,7 +57,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.20.0"
+SCRIPT_VERSION="2.20.1"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -631,7 +631,13 @@ if [[ "$MODE" == tunnel ]]; then
 else
   TUNNEL_TOKEN=""
 fi
-[[ "$IP_MODE" == 1 ]] || prompt_secret CF_API_TOKEN "Cloudflare API token（Zone Read + DNS Edit）"
+if [[ "$IP_MODE" == 0 ]]; then
+  if [[ "$MODE" == tunnel ]]; then
+    prompt_secret CF_API_TOKEN "Cloudflare API token（Zone Read + DNS Edit + Tunnel Edit + Access Apps/Policies Edit）"
+  else
+    prompt_secret CF_API_TOKEN "Cloudflare API token（Zone Read + DNS Edit）"
+  fi
+fi
 if [[ -n "${CF_API_TOKEN:-}" ]]; then
   prompt CF_ZONE_ID "Cloudflare Zone ID" ""
   [[ -n "${CF_ZONE_ID:-}" ]] || die "给了 CF_API_TOKEN 就必须给 CF_ZONE_ID"
