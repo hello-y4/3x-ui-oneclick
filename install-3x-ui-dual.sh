@@ -28,8 +28,8 @@
 #   MODE            pure | tunnel（不填则菜单选择）
 #   DOMAIN          根域名（必填）
 #   PANEL_SUB/SUB_SUB/NODE_SUB  面板/订阅/节点子域名前缀（必填，无默认值）
-#   PORT_MODE       auto | custom | mix，默认 mix（逐个端口回车随机/填数自定义）
-#   PANEL_PORT/SUB_PORT/NODE_PORT  自定义端口（custom 时必填，无默认值）
+#   PORT_MODE       auto | mix，默认 mix（逐个端口回车随机/填数自定义）
+#   PANEL_PORT/SUB_PORT/NODE_PORT  预设端口（给了就不再问）
 #   NODE_MODE       both | xhttp | hy2 | none，默认 both
 #   WARP_MODE       出口 warp-masque | direct（直连），默认 warp-masque
 #   UDP443_MODE     warp | block，默认 warp（国外 QUIC 经 WARP；block 则拦截）
@@ -58,7 +58,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.10.0"
+SCRIPT_VERSION="2.11.0"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -513,11 +513,8 @@ prompt_sub_required SUB_SUB "订阅子域名前缀"
 prompt_sub_required NODE_SUB "节点子域名前缀"
 [[ "$PANEL_SUB" != "$SUB_SUB" && "$PANEL_SUB" != "$NODE_SUB" \
    && "$SUB_SUB" != "$NODE_SUB" ]] || die "面板/订阅/节点子域名前缀不能相同"
-if [[ -n "${PANEL_PORT:-}" || -n "${SUB_PORT:-}" || -n "${NODE_PORT:-}" ]]; then
-  PORT_MODE="${PORT_MODE:-custom}"
-fi
-prompt PORT_MODE "端口分配 auto(全随机)/custom(全自定义)/mix(逐个选)" "mix"
-case "$PORT_MODE" in auto|custom|mix) ;; *) die "PORT_MODE 只能是 auto/custom/mix" ;; esac
+prompt PORT_MODE "端口分配 auto(全随机)/mix(逐个选)" "mix"
+case "$PORT_MODE" in auto|mix) ;; *) die "PORT_MODE 只能是 auto/mix" ;; esac
 rand_free_port() { # $1=tcp|both（both 时 TCP+UDP 都空闲，节点端口用）
   local cand i
   for i in $(seq 1 50); do
@@ -538,7 +535,7 @@ if [[ "$PORT_MODE" == auto ]]; then
   PANEL_PORT="$(rand_free_port tcp)"
   SUB_PORT="$(rand_free_port tcp)"
   NODE_PORT="$(rand_free_port both)"
-elif [[ "$PORT_MODE" == mix ]]; then
+else
   prompt_port_mix() { # $1=变量名 $2=提示 $3=tcp|both
     local var="$1" text="$2" proto="$3" val=""
     if [[ -n "${!var:-}" ]]; then return; fi
@@ -554,19 +551,6 @@ elif [[ "$PORT_MODE" == mix ]]; then
   prompt_port_mix PANEL_PORT "面板端口" tcp
   prompt_port_mix SUB_PORT "订阅端口" tcp
   prompt_port_mix NODE_PORT "节点端口（XHTTP TCP + Hy2 UDP）" both
-else
-  prompt_required() { # $1=变量名 $2=提示（无默认值，必填）
-    local var="$1" text="$2" val=""
-    if [[ -n "${!var:-}" ]]; then return; fi
-    [[ -t 0 ]] || die "custom 模式必须提供 $var（环境变量或交互输入）"
-    while [[ -z "$val" ]]; do
-      read -r -p "$text（必填）: " val || true
-    done
-    printf -v "$var" '%s' "$val"
-  }
-  prompt_required PANEL_PORT "面板端口"
-  prompt_required SUB_PORT "订阅端口"
-  prompt_required NODE_PORT "节点端口（XHTTP TCP + Hy2 UDP）"
 fi
 prompt NODE_MODE "节点模式 both/xhttp/hy2/none" "both"
 prompt REALITY_DEST "REALITY 目标（域名或 域名:端口）" "aws.amazon.com:443"
