@@ -13,7 +13,7 @@ button{padding:10px 22px;font-size:16px;cursor:pointer}
 </style></head><body>
 <h2>3x-ui 一键搭建</h2>
 <fieldset><legend>管理</legend>
-<label>后端 API 地址（同源留空；前端放 CF Pages 时填 https://后端域名）</label><input id="api_base" placeholder="https://deploy.example.com">
+<details><summary>高级：后端 API 地址（一般不用填）</summary><label>同源留空；前端放 CF Pages 时填 https://后端域名</label><input id="api_base" placeholder="https://deploy.example.com"></details>
 <label>ADMIN_TOKEN</label><input id="admin" type="password">
 </fieldset>
 <fieldset><legend>SSH（目标 VPS）</legend>
