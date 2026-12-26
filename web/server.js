@@ -15,11 +15,26 @@ const PORT = _savedPort || Number(process.env.PORT || 8787);
 const HOST = process.env.HOST || "127.0.0.1";
 // 登录密码：LOGIN_PASSWORD 环境变量自定义；没有就读/写 token 文件自动生成，重启不变
 const TOKEN_FILE = process.env.TOKEN_FILE || path.join(__dirname, ".admin-token");
-let LOGIN_PASSWORD = process.env.LOGIN_PASSWORD || process.env.ADMIN_TOKEN || "";
+// 后台密码后端哈希存（scrypt），文件里不存明文；空文件=不用密码
+let PASSWORD_HASH = "";
 let SETUP_REQUIRED = false;
-if (!LOGIN_PASSWORD) {
-  try { LOGIN_PASSWORD = fs.readFileSync(TOKEN_FILE, "utf8").trim(); }
-  catch { SETUP_REQUIRED = true; }  // 首次运行：网页设置密码（空文件=不用密码）
+function hashPassword(pw) {
+  const salt = crypto.randomBytes(16).toString("hex");
+  return "scrypt$" + salt + "$" + crypto.scryptSync(pw, salt, 32).toString("hex");
+}
+function savePassword(pw) {
+  PASSWORD_HASH = pw ? hashPassword(pw) : "";
+  SETUP_REQUIRED = false;
+  try { fs.writeFileSync(TOKEN_FILE, PASSWORD_HASH, { mode: 0o600 }); } catch {}
+}
+if (process.env.LOGIN_PASSWORD) {
+  PASSWORD_HASH = hashPassword(process.env.LOGIN_PASSWORD);
+} else {
+  try {
+    const saved = fs.readFileSync(TOKEN_FILE, "utf8").trim();
+    PASSWORD_HASH = saved.startsWith("scrypt$") ? saved : (saved ? hashPassword(saved) : "");
+    if (saved && !saved.startsWith("scrypt$")) savePassword(saved);  // 旧明文迁移
+  } catch { SETUP_REQUIRED = true; }
 }
 const SCRIPT_URL =
   process.env.SCRIPT_URL ||
@@ -47,10 +62,11 @@ function json(res, code, obj) {
   res.end(JSON.stringify(obj));
 }
 function authed(req) {
-  if (!LOGIN_PASSWORD) return true;  // 未设密码
+  if (!PASSWORD_HASH) return true;  // 未设密码
   const t = req.headers["x-admin-token"] || "";
-  return t.length === LOGIN_PASSWORD.length &&
-    crypto.timingSafeEqual(Buffer.from(t), Buffer.from(LOGIN_PASSWORD));
+  const [, salt, hash] = PASSWORD_HASH.split("$");
+  const calc = crypto.scryptSync(t, salt, 32);
+  return crypto.timingSafeEqual(calc, Buffer.from(hash, "hex"));
 }
 function shellQuote(v) {
   return "'" + String(v).replace(/'/g, "'\\''") + "'";
@@ -127,7 +143,7 @@ const handler = (req, res) => {
   }
   if (!url.pathname.startsWith("/api/")) return json(res, 404, { error: "not found" });
   if (req.method === "GET" && url.pathname === "/api/status") {
-    return json(res, 200, { setup: SETUP_REQUIRED, auth: !!LOGIN_PASSWORD });
+    return json(res, 200, { setup: SETUP_REQUIRED, auth: !!PASSWORD_HASH });
   }
   if (req.method === "POST" && url.pathname === "/api/setup") {
     if (!SETUP_REQUIRED) return json(res, 400, { error: "已设置过" });
@@ -137,9 +153,7 @@ const handler = (req, res) => {
       let pw = "";
       try { pw = JSON.parse(body).password || ""; } catch {}
       if (pw && pw.length < 8) return json(res, 400, { error: "密码至少 8 位" });
-      LOGIN_PASSWORD = pw;
-      SETUP_REQUIRED = false;
-      try { fs.writeFileSync(TOKEN_FILE, pw, { mode: 0o600 }); } catch {}
+      savePassword(pw);
       json(res, 200, { ok: true });
     });
     return;
@@ -148,7 +162,10 @@ const handler = (req, res) => {
     return authed(req) ? json(res, 200, { ok: true })
                        : json(res, 401, { error: "密码不对" });
   }
-  if (!authed(req)) return json(res, 401, { error: "请先登录" });
+  const adminOnly = ["/api/settings", "/api/password", "/api/restart"];
+  if (adminOnly.includes(url.pathname) && !authed(req)) {
+    return json(res, 401, { error: "请先登录后台" });
+  }
   if (req.method === "POST" && url.pathname === "/api/restart") {
     json(res, 200, { ok: true });
     setTimeout(() => process.exit(0), 300);  // systemd Restart=always 拉起
@@ -166,9 +183,7 @@ const handler = (req, res) => {
       if (url.pathname === "/api/password") {
         const pw = cfg.password || "";
         if (pw && pw.length < 8) return json(res, 400, { error: "密码至少 8 位" });
-        LOGIN_PASSWORD = pw;
-        SETUP_REQUIRED = false;
-        try { fs.writeFileSync(TOKEN_FILE, pw, { mode: 0o600 }); } catch {}
+        savePassword(pw);
         return json(res, 200, { ok: true });
       }
       if (typeof cfg.scriptUrl === "string") settings.scriptUrl = cfg.scriptUrl.trim();
@@ -229,5 +244,5 @@ try {
 } catch { server = http.createServer(handler); }
 server.listen(PORT, HOST, () => {
   console.log(`3x-ui Web UI: ${server instanceof https.Server ? "https" : "http"}://${HOST}:${PORT}`);
-  console.log(SETUP_REQUIRED ? "首次运行：打开网页设置登录密码" : "登录密码: " + (LOGIN_PASSWORD || "（未设置）"));
+  console.log(SETUP_REQUIRED ? "首次运行：打开 /admin 设置后台密码" : "后台密码: " + (PASSWORD_HASH ? "已设置（哈希存）" : "未设置"));
 });

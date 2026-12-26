@@ -73,7 +73,19 @@ $("login_btn").onclick=async()=>{
 $("login_pass").onkeydown=e=>{if(e.key==="Enter")$("login_btn").click();};
 (async()=>{
   const st=await (await fetch("/api/status")).json().catch(()=>({}));
-  if(st.setup){location.href="/";return;}
+  if(st.setup){
+    document.querySelector("#login p").textContent="首次使用：设置后台密码（至少 8 位）";
+    $("login_btn").textContent="设置密码并进入";
+    $("login_btn").onclick=async()=>{
+      const pw=$("login_pass").value;
+      if(pw.length<8){$("login_err").textContent="密码至少 8 位";return;}
+      const r=await fetch("/api/setup",{method:"POST",
+        headers:{"Content-Type":"application/json"},body:JSON.stringify({password:pw})});
+      if(r.ok){token=pw;localStorage.login_token=pw;enter();}
+      else $("login_err").textContent="设置失败";
+    };
+    return;
+  }
   if(!st.auth){enter();return;}
   if(token) tryLogin(token);
 })();
