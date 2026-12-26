@@ -60,7 +60,7 @@ catch {
   settingsKey = crypto.randomBytes(32);
   try { fs.writeFileSync(SETTINGS_KEY_FILE, settingsKey.toString("hex"), { mode: 0o600 }); } catch {}
 }
-let settings = { scriptUrl: "", defaults: {}, port: 0, apiBase: "" };
+let settings = { scriptUrl: "", defaults: {}, port: 0, apiBase: "", allowedOrigin: "" };
 try {
   const raw = fs.readFileSync(SETTINGS_FILE, "utf8").trim();
   if (raw.startsWith("enc$")) {
@@ -156,7 +156,10 @@ function startJob(cfg) {
 const handler = (req, res) => {
   const url = new URL(req.url, "http://x");
   // 前端可放 CF Pages 跨域调用（仍需 ADMIN_TOKEN）
-  res.setHeader("Access-Control-Allow-Origin", "*");
+  const origin = req.headers.origin || "";
+  if (settings.allowedOrigin && origin === settings.allowedOrigin) {
+    res.setHeader("Access-Control-Allow-Origin", origin);
+  }
   res.setHeader("Access-Control-Allow-Headers", "Content-Type, x-admin-token");
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
   if (req.method === "OPTIONS") { res.writeHead(204); return res.end(); }
@@ -218,6 +221,7 @@ const handler = (req, res) => {
       }
       if (typeof cfg.scriptUrl === "string") settings.scriptUrl = cfg.scriptUrl.trim();
       if (typeof cfg.apiBase === "string") settings.apiBase = cfg.apiBase.trim().replace(/\/$/, "");
+      if (typeof cfg.allowedOrigin === "string") settings.allowedOrigin = cfg.allowedOrigin.trim().replace(/\/$/, "");
       if (cfg.port !== undefined) {
         const port = Number(cfg.port) || 0;
         if (port && (port < 1 || port > 65535)) return json(res, 400, { error: "端口不对" });

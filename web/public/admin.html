@@ -47,6 +47,7 @@ button.ghost{background:var(--mint-100);color:var(--ink);margin-top:10px}
 </fieldset>
 <fieldset><legend>脚本</legend>
 <label>后端 API 地址（同源留空；前端放 CF Pages 时填 https://后端域名）</label><input id="apiBase" placeholder="https://deploy.example.com">
+<label>允许对接的 Pages 域名（空=不对接，只同源）</label><input id="allowedOrigin" placeholder="https://xxx.pages.dev">
 <label>搭建脚本地址（空=官方仓库默认）</label><input id="scriptUrl" placeholder="https://raw.githubusercontent.com/hello-y4/3x-ui-oneclick/main/install-3x-ui-dual.sh">
 </fieldset>
 <button id="save">保存设置</button>
@@ -59,7 +60,7 @@ const FIELDS=[];
 async function enter(){
   $("login").style.display="none";$("app").style.display="block";
   const st=await (await fetch("/api/settings",{headers:{"x-admin-token":token}})).json();
-  $("scriptUrl").value=st.scriptUrl||"";$("apiBase").value=st.apiBase||"";$("port").value=st.port||"";
+  $("scriptUrl").value=st.scriptUrl||"";$("apiBase").value=st.apiBase||"";$("allowedOrigin").value=st.allowedOrigin||"";$("port").value=st.port||"";
   for(const k of FIELDS) if(st.defaults&&st.defaults[k]) $(k).value=st.defaults[k];
 }
 async function tryLogin(pw){
@@ -92,7 +93,7 @@ $("save").onclick=async()=>{
   for(const k of FIELDS) if($(k).value) defaults[k]=$(k).value;
   const r=await fetch("/api/settings",{method:"POST",
     headers:{"Content-Type":"application/json","x-admin-token":token},
-    body:JSON.stringify({scriptUrl:$("scriptUrl").value,apiBase:$("apiBase").value,port:$("port").value,defaults})});
+    body:JSON.stringify({scriptUrl:$("scriptUrl").value,apiBase:$("apiBase").value,allowedOrigin:$("allowedOrigin").value,port:$("port").value,defaults})});
   $("msg").textContent=r.ok?"已保存":"保存失败";
 };
 async function setPass(pw){
