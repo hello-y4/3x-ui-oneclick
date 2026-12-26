@@ -57,7 +57,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.22.0"
+SCRIPT_VERSION="2.23.0"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -590,6 +590,21 @@ prompt BASE_PATH "面板路径（自定义输入 / 回车随机生成）" ""
 BASE_PATH="${BASE_PATH#/}"; BASE_PATH="${BASE_PATH%/}"
 [[ -z "$BASE_PATH" || "$BASE_PATH" =~ ^[A-Za-z0-9_-]+$ ]] \
   || die "面板路径只能是字母、数字、-、_"
+prompt PANEL_USER "面板用户名（自定义输入 / 回车随机生成）" ""
+[[ -z "$PANEL_USER" || "$PANEL_USER" =~ ^[A-Za-z0-9_.-]+$ ]] \
+  || die "面板用户名只能是字母、数字、_、.、-"
+if [[ -z "${PANEL_PASS:-}" && -t 0 ]]; then
+  while true; do
+    read -r -s -p "面板密码（自定义输入 / 回车随机生成）: " PANEL_PASS || true
+    echo
+    [[ -z "$PANEL_PASS" ]] && break
+    read -r -s -p "再输一次确认: " _pass2 || true
+    echo
+    [[ "$PANEL_PASS" == "$_pass2" ]] && break
+    echo "  两次不一致，重新输入"
+    PANEL_PASS=""
+  done
+fi
 prompt REALITY_DEST "REALITY 目标（域名或 域名:端口）" "aws.amazon.com:443"
 [[ "$REALITY_DEST" == *:* ]] || REALITY_DEST="$REALITY_DEST:443"
 prompt REALITY_SNI "REALITY SNI" "${REALITY_DEST%:*}"
