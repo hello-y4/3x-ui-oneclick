@@ -57,7 +57,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.12.1"
+SCRIPT_VERSION="2.13.0"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -543,7 +543,22 @@ prompt_port_mix() { # $1=变量名 $2=提示 $3=tcp|both
 prompt_port_mix PANEL_PORT "面板端口" tcp
 prompt_port_mix SUB_PORT "订阅端口" tcp
 prompt_port_mix NODE_PORT "节点端口（XHTTP TCP + Hy2 UDP）" both
-prompt NODE_MODE "节点模式 both/xhttp/hy2/none" "both"
+if [[ -z "${NODE_MODE:-}" && -t 0 ]]; then
+  echo "节点模式："
+  echo "  1) 单一 XHTTP+REALITY"
+  echo "  2) 单一 Hysteria2"
+  echo "  3) 全选（XHTTP + Hy2）"
+  echo "  4) 不建节点"
+  read -r -p "输入 1/2/3/4 [3]: " _node_ans || true
+  case "${_node_ans:-3}" in
+    1) NODE_MODE="xhttp" ;;
+    2) NODE_MODE="hy2" ;;
+    3) NODE_MODE="both" ;;
+    4) NODE_MODE="none" ;;
+    *) die "节点模式只能选 1/2/3/4" ;;
+  esac
+fi
+NODE_MODE="${NODE_MODE:-both}"
 prompt REALITY_DEST "REALITY 目标（域名或 域名:端口）" "aws.amazon.com:443"
 [[ "$REALITY_DEST" == *:* ]] || REALITY_DEST="$REALITY_DEST:443"
 prompt REALITY_SNI "REALITY SNI" "${REALITY_DEST%:*}"
