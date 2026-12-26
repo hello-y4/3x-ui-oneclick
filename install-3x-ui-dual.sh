@@ -57,7 +57,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.25.3"
+SCRIPT_VERSION="2.25.4"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -1309,17 +1309,41 @@ api_login() {
   jq -n --arg u "$PANEL_USER" --arg p "$PANEL_PASS" \
     '{username:$u,password:$p,twoFactorCode:""}' >"$TMPDIR_WORK/login.json"
   chmod 600 "$TMPDIR_WORK/login.json"
-  local resp
-  resp="$(curl -fskS -c "$COOKIE_JAR" -H 'Content-Type: application/json' \
-    --data @"$TMPDIR_WORK/login.json" "$PANEL_BASE/login")"
-  [[ "$(jq -r '.success' <<<"$resp")" == true ]] \
-    || die "面板 API 登录失败: $(jq -r '.msg // .' <<<"$resp")"
-  local path
-  for path in "/panel/csrf-token" "/csrf-token"; do
-    resp="$(curl -fskS -b "$COOKIE_JAR" "$PANEL_BASE$path" 2>/dev/null || true)"
-    CSRF_TOKEN="$(jq -r '.obj // empty' <<<"$resp" 2>/dev/null || true)"
-    [[ -n "$CSRF_TOKEN" ]] && break
-  done
+  # 先取 CSRF（新版登录 POST 也要），再登录
+  local page resp code path
+  page="$(curl -skS -c "$COOKIE_JAR" "$PANEL_BASE/" 2>/dev/null || true)"
+  CSRF_TOKEN="$(grep -oiE 'csrf[-_]?token"[^>]*content="[^"]+"' <<<"$page" \
+    | head -1 | grep -oE 'content="[^"]+"' | cut -d'"' -f2 || true)"
+  if [[ -z "$CSRF_TOKEN" ]]; then
+    for path in "/csrf-token" "/panel/csrf-token"; do
+      resp="$(curl -skS -b "$COOKIE_JAR" -c "$COOKIE_JAR" "$PANEL_BASE$path" 2>/dev/null || true)"
+      CSRF_TOKEN="$(jq -r '.obj // .token // empty' <<<"$resp" 2>/dev/null || true)"
+      [[ -n "$CSRF_TOKEN" ]] && break
+    done
+  fi
+  local -a hdr=(-H 'Content-Type: application/json')
+  [[ -n "$CSRF_TOKEN" ]] && hdr+=(-H "X-CSRF-Token: $CSRF_TOKEN")
+  resp="$(curl -skS -w '\n%{http_code}' -b "$COOKIE_JAR" -c "$COOKIE_JAR" \
+    "${hdr[@]}" --data @"$TMPDIR_WORK/login.json" "$PANEL_BASE/login" || true)"
+  code="${resp##*$'\n'}"; resp="${resp%$'\n'*}"
+  if [[ "$(jq -r '.success // empty' <<<"$resp" 2>/dev/null)" != true ]]; then
+    # 回退表单编码再试一次
+    resp="$(curl -skS -w '\n%{http_code}' -b "$COOKIE_JAR" -c "$COOKIE_JAR" \
+      ${CSRF_TOKEN:+-H "X-CSRF-Token: $CSRF_TOKEN"} \
+      --data-urlencode "username=$PANEL_USER" \
+      --data-urlencode "password=$PANEL_PASS" \
+      --data-urlencode "twoFactorCode=" "$PANEL_BASE/login" || true)"
+    code="${resp##*$'\n'}"; resp="${resp%$'\n'*}"
+  fi
+  [[ "$(jq -r '.success // empty' <<<"$resp" 2>/dev/null)" == true ]] \
+    || die "面板 API 登录失败 HTTP $code: $(jq -r '.msg // .' <<<"$resp" 2>/dev/null || echo "$resp")"
+  if [[ -z "$CSRF_TOKEN" ]]; then
+    for path in "/panel/csrf-token" "/csrf-token"; do
+      resp="$(curl -skS -b "$COOKIE_JAR" "$PANEL_BASE$path" 2>/dev/null || true)"
+      CSRF_TOKEN="$(jq -r '.obj // .token // empty' <<<"$resp" 2>/dev/null || true)"
+      [[ -n "$CSRF_TOKEN" ]] && break
+    done
+  fi
   [[ -n "$CSRF_TOKEN" ]] || warn "未取到 CSRF token，写操作可能被拒（旧版本可忽略）"
 }
 # api_post <输出文件> <JSON文件或-> <路径1> [路径2...]：依次尝试，成功即停
