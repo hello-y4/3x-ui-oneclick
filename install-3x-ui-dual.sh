@@ -57,7 +57,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.25.0"
+SCRIPT_VERSION="2.25.1"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -1073,18 +1073,24 @@ elif [[ -n "${CF_API_TOKEN:-}" ]]; then
   export CF_Token="$CF_API_TOKEN" CF_Zone_ID="$CF_ZONE_ID"
     if [[ "$MODE" == pure ]]; then
       /root/.acme.sh/acme.sh --issue --dns dns_cf -d "$DOMAIN" \
-      || [[ -f "/root/.acme.sh/$DOMAIN/fullchain.cer" ]] \
+      || [[ -f "/root/.acme.sh/$DOMAIN/fullchain.cer" || -f "/root/.acme.sh/${DOMAIN}_ecc/fullchain.cer" ]] \
       || die "证书签发失败，检查 CF token 权限（Zone Read + DNS Edit）与 Zone ID"
     else
       /root/.acme.sh/acme.sh --issue --dns dns_cf -d "*.$DOMAIN" -d "$DOMAIN" \
-      || [[ -f "/root/.acme.sh/*.$DOMAIN/fullchain.cer" ]] \
+      || [[ -f "/root/.acme.sh/*.$DOMAIN/fullchain.cer" || -f "/root/.acme.sh/*.${DOMAIN}_ecc/fullchain.cer" ]] \
       || die "证书签发失败，检查 CF token 权限（Zone Read + DNS Edit）与 Zone ID"
     fi
   mkdir -p /etc/ssl/node
-  /root/.acme.sh/acme.sh --install-cert -d "$([[ "$MODE" == pure ]] && echo "$DOMAIN" || echo "*.$DOMAIN")" \
+  _cert_domain="$([[ "$MODE" == pure ]] && echo "$DOMAIN" || echo "*.$DOMAIN")"
+  /root/.acme.sh/acme.sh --install-cert -d "$_cert_domain" \
     --key-file /etc/ssl/node/key.pem \
     --fullchain-file /etc/ssl/node/fullchain.pem \
-    --reloadcmd "systemctl restart x-ui || true"
+    --reloadcmd "systemctl restart x-ui || true" \
+  || /root/.acme.sh/acme.sh --install-cert -d "$_cert_domain" --ecc \
+    --key-file /etc/ssl/node/key.pem \
+    --fullchain-file /etc/ssl/node/fullchain.pem \
+    --reloadcmd "systemctl restart x-ui || true" \
+  || die "证书安装失败"
   chmod 600 /etc/ssl/node/key.pem
   chmod 644 /etc/ssl/node/fullchain.pem
 fi
