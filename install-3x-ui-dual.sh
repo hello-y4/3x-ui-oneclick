@@ -56,7 +56,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.26.1"
+SCRIPT_VERSION="2.26.2"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -1322,7 +1322,10 @@ EXIT_TAG="direct"
 WARP_OUTBOUND_FILE=""
 if [[ "$WARP_MODE" == warp-masque ]]; then
   log "注册 WARP 设备并生成 warp-masque 出站（面板 regMasque 接口）"
-  if api_post "$TMPDIR_WORK/warp-reg.json" - \
+  echo '{}' >"$TMPDIR_WORK/warp-req.json"
+  if api_post "$TMPDIR_WORK/warp-reg.json" "$TMPDIR_WORK/warp-req.json" \
+       /panel/api/xray/warp/regMasque /panel/xray/warp/regMasque \
+     || api_post "$TMPDIR_WORK/warp-reg.json" - \
        /panel/api/xray/warp/regMasque /panel/xray/warp/regMasque; then
     chmod 600 "$TMPDIR_WORK/warp-reg.json"
     if build_warp_outbound "$TMPDIR_WORK/warp-reg.json" \
@@ -1335,10 +1338,12 @@ if [[ "$WARP_MODE" == warp-masque ]]; then
       EXIT_TAG="warp-masque"
       log "warp-masque 出站已生成（endpoint $(jq -r '.settings.address' "$WARP_OUTBOUND_FILE")）"
     else
-      warn "regMasque 返回内容无法生成出站，兜底改走 direct"
+      WARP_FAIL="regMasque 返回内容无法生成出站: $(jq -c '.msg // .' "$TMPDIR_WORK/warp-reg.json" 2>/dev/null)"
+      warn "$WARP_FAIL，兜底改走 direct"
     fi
   else
-    warn "WARP 注册失败（需 3x-ui >= v3.10.0 且能访问 Cloudflare），兜底改走 direct：$(jq -r '.msg // .' "$TMPDIR_WORK/warp-reg.json" 2>/dev/null)"
+    WARP_FAIL="WARP 注册失败: $(jq -c '.msg // .' "$TMPDIR_WORK/warp-reg.json" 2>/dev/null)"
+    warn "$WARP_FAIL（需 3x-ui >= v3.10.0 且能访问 Cloudflare），兜底改走 direct"
   fi
 fi
 
