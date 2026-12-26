@@ -51,6 +51,7 @@ button.ghost{background:var(--mint-100);color:var(--ink);margin-top:10px}
 <label>搭建脚本地址（空=官方仓库默认）</label><input id="scriptUrl" placeholder="https://raw.githubusercontent.com/hello-y4/3x-ui-oneclick/main/install-3x-ui-dual.sh">
 </fieldset>
 <fieldset><legend>部署日志</legend>
+<label style="margin-bottom:10px"><input type="checkbox" id="saveLogs" style="width:auto;height:auto"> 持久保存部署记录（加密存，重启不丢；不勾不保存）</label>
 <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px">
 <button id="load_logs" class="ghost" style="margin:0">刷新日志</button>
 <button id="copy_logs" class="ghost" style="margin:0">复制日志</button></div>
@@ -66,7 +67,7 @@ const FIELDS=[];
 async function enter(){
   $("login").style.display="none";$("app").style.display="block";
   const st=await (await fetch("/api/settings",{headers:{"x-admin-token":token}})).json();
-  $("scriptUrl").value=st.scriptUrl||"";$("allowedOrigin").value=st.allowedOrigin||"";$("port").value=st.port||"";
+  $("scriptUrl").value=st.scriptUrl||"";$("allowedOrigin").value=st.allowedOrigin||"";$("saveLogs").checked=!!st.saveLogs;$("port").value=st.port||"";
   for(const k of FIELDS) if(st.defaults&&st.defaults[k]) $(k).value=st.defaults[k];
 }
 async function tryLogin(pw){
@@ -99,7 +100,7 @@ $("save").onclick=async()=>{
   for(const k of FIELDS) if($(k).value) defaults[k]=$(k).value;
   const r=await fetch("/api/settings",{method:"POST",
     headers:{"Content-Type":"application/json","x-admin-token":token},
-    body:JSON.stringify({scriptUrl:$("scriptUrl").value,allowedOrigin:$("allowedOrigin").value,port:$("port").value,defaults})});
+    body:JSON.stringify({scriptUrl:$("scriptUrl").value,allowedOrigin:$("allowedOrigin").value,saveLogs:$("saveLogs").checked,port:$("port").value,defaults})});
   $("msg").textContent=r.ok?"已保存":"保存失败";
 };
 async function setPass(pw){

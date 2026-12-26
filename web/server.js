@@ -60,7 +60,7 @@ catch {
   settingsKey = crypto.randomBytes(32);
   try { fs.writeFileSync(SETTINGS_KEY_FILE, settingsKey.toString("hex"), { mode: 0o600 }); } catch {}
 }
-let settings = { scriptUrl: "", defaults: {}, port: 0, apiBase: "", allowedOrigin: "" };
+let settings = { scriptUrl: "", defaults: {}, port: 0, apiBase: "", allowedOrigin: "", saveLogs: false };
 try {
   const raw = fs.readFileSync(SETTINGS_FILE, "utf8").trim();
   if (raw.startsWith("enc$")) {
@@ -75,6 +75,10 @@ try {
 } catch {}
 const JOBS_FILE = path.join(__dirname, "jobs.enc");
 function saveJobs() {
+  if (!settings.saveLogs) {
+    try { fs.unlinkSync(JOBS_FILE); } catch {}
+    return;
+  }
   try {
     const data = [...jobs.values()].filter((j) => j.status !== "running")
       .slice(-20).map((j) => ({ id: j.id, host: j.host, status: j.status, log: j.log }));
@@ -260,6 +264,7 @@ const handler = (req, res) => {
       if (typeof cfg.scriptUrl === "string") settings.scriptUrl = cfg.scriptUrl.trim();
       if (typeof cfg.apiBase === "string") settings.apiBase = cfg.apiBase.trim().replace(/\/$/, "");
       if (typeof cfg.allowedOrigin === "string") settings.allowedOrigin = cfg.allowedOrigin.trim().replace(/\/$/, "");
+      if (typeof cfg.saveLogs === "boolean") { settings.saveLogs = cfg.saveLogs; saveJobs(); }
       if (cfg.port !== undefined) {
         const port = Number(cfg.port) || 0;
         if (port && (port < 1 || port > 65535)) return json(res, 400, { error: "端口不对" });
