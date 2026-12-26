@@ -57,7 +57,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.23.0"
+SCRIPT_VERSION="2.24.0"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -644,6 +644,28 @@ if [[ -z "${XUI_VERSION:-}" ]]; then
     XUI_SOURCE="official"
   fi
 fi
+prompt_yn ENABLE_BBR "开启 BBR y=开启 / n=不开启" "1" "0"
+prompt_yn DO_UPGRADE "系统更新 apt upgrade y=更新 / n=不更新" "1" "0"
+prompt_yn SET_TZ "上海时区+时间同步 y=设置 / n=不设置" "1" "0"
+if [[ -z "${SWAP_ACTION:-}" && -t 0 ]]; then
+  echo "Swap 虚拟内存："
+  echo "  1) 添加"
+  echo "  2) 删除"
+  echo "  3) 跳过"
+  read -r -p "输入 1/2/3 [3]: " _swap_ans || true
+  case "${_swap_ans:-3}" in
+    1) SWAP_ACTION="add" ;;
+    2) SWAP_ACTION="del" ;;
+    3) SWAP_ACTION="skip" ;;
+    *) die "Swap 只能选 1/2/3" ;;
+  esac
+fi
+SWAP_ACTION="${SWAP_ACTION:-skip}"
+if [[ "$SWAP_ACTION" == add ]]; then
+  prompt SWAP_SIZE "Swap 大小 GB（自定义输入 / 回车 2G）" "2"
+  [[ "$SWAP_SIZE" =~ ^[0-9]+$ ]] && (( SWAP_SIZE >= 1 && SWAP_SIZE <= 64 )) \
+    || die "Swap 大小应为 1-64 的整数 GB"
+fi
 [[ "$IP_MODE" == 1 ]] || prompt ACME_EMAIL "acme.sh 邮箱" "admin@$DOMAIN"
 if [[ "$MODE" == tunnel ]]; then
   prompt_secret TUNNEL_TOKEN "Cloudflare Tunnel token"
@@ -742,6 +764,7 @@ Tunnel  $([[ "$MODE" == pure ]] && echo "不装" || ([[ -n "${TUNNEL_TOKEN:-}" |
 证书    $([[ "$IP_MODE" == 1 ]] && echo "LE IP 证书（80 验证，失败回退自签）" || ([[ -n "${CF_API_TOKEN:-}" ]] && echo "acme.sh DNS 验证签通配证书 + 自动建 A 记录" || echo "不自动签发"))
 Tunnel自动化 $([[ "$MODE" == tunnel && -n "${CF_ACCOUNT_ID:-}" ]] && echo "建 Tunnel+路由+CNAME+Access（$ACCESS_EMAIL）" || echo "手动")
 防火墙  $([[ "${OPEN_ALL_PORTS:-1}" == 1 ]] && echo "开放本机全部端口（云安全组仍需控制台放行）" || echo "不动")
+系统    BBR=$([[ "${ENABLE_BBR:-1}" == 1 ]] && echo 开 || echo 关) 更新=$([[ "${DO_UPGRADE:-0}" == 1 ]] && echo 是 || echo 否) 时区=$([[ "${SET_TZ:-1}" == 1 ]] && echo 上海+同步 || echo 不动) Swap=$SWAP_ACTION${SWAP_SIZE:+ ${SWAP_SIZE}G}
 ==========================================
 EOF
 if [[ "$DRY_RUN" == 1 ]]; then
@@ -794,7 +817,53 @@ trap 'warn "脚本在第 $LINENO 行出错，已停止。已完成步骤不会�
 log "系统更新并安装依赖"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
-if [[ "${DO_UPGRADE:-0}" == 1 && "${SKIP_UPGRADE:-0}" != 1 ]]; then apt-get upgrade -y -o Dpkg::Options::=--force-confold; fi
+if [[ "${DO_UPGRADE:-0}" == 1 && "${SKIP_UPGRADE:-0}" != 1 ]]; then
+  log "系统更新 apt upgrade"
+  apt-get upgrade -y -o Dpkg::Options::=--force-confold
+fi
+if [[ "${ENABLE_BBR:-1}" == 1 ]]; then
+  log "开启 BBR"
+  modprobe tcp_bbr 2>/dev/null || true
+  cat > /etc/sysctl.d/99-bbr.conf <<'SYSCTL'
+net.core.default_qdisc=fq
+net.ipv4.tcp_congestion_control=bbr
+SYSCTL
+  sysctl -p /etc/sysctl.d/99-bbr.conf >/dev/null 2>&1 || true
+  log "拥塞控制: $(sysctl -n net.ipv4.tcp_congestion_control 2>/dev/null || echo 未知)"
+fi
+if [[ "${SET_TZ:-1}" == 1 ]]; then
+  log "设置上海时区与时间同步"
+  timedatectl set-timezone Asia/Shanghai 2>/dev/null \
+    || ln -sf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime
+  systemctl enable --now systemd-timesyncd >/dev/null 2>&1 || true
+  timedatectl set-ntp true 2>/dev/null || true
+  log "当前时间: $(date '+%F %T %Z')"
+fi
+case "$SWAP_ACTION" in
+  add)
+    if swapon --show --noheadings 2>/dev/null | grep -q .; then
+      log "已有 Swap，跳过添加: $(swapon --show --noheadings | awk '{print $1, $3}')"
+    else
+      log "添加 Swap ${SWAP_SIZE}G"
+      rm -f /swapfile
+      fallocate -l "${SWAP_SIZE}G" /swapfile 2>/dev/null \
+        || dd if=/dev/zero of=/swapfile bs=1M count=$((SWAP_SIZE*1024)) status=none
+      chmod 600 /swapfile
+      mkswap /swapfile >/dev/null
+      swapon /swapfile
+      grep -q '^/swapfile ' /etc/fstab \
+        || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+      log "Swap 已启用: $(free -h | awk '/Swap/{print $2}')"
+    fi
+    ;;
+  del)
+    log "删除 Swap"
+    swapoff -a 2>/dev/null || true
+    sed -i '/^\/swapfile /d' /etc/fstab
+    rm -f /swapfile
+    log "Swap 已删除"
+    ;;
+esac
 apt-get install -y -o Dpkg::Options::=--force-confold curl wget tar jq python3 ca-certificates iproute2 openssl cron iptables socat
 systemctl enable --now cron >/dev/null 2>&1 || true
 
