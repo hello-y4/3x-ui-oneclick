@@ -44,7 +44,6 @@ button.ghost{background:var(--mint-100);color:var(--ink);margin-top:10px}
 </fieldset>
 <fieldset><legend>服务</legend>
 <label>端口（改后保存并重启生效，空=8443/环境变量）</label><input id="port" type="number" placeholder="8443">
-<button id="restart" class="ghost">重启服务</button>
 <button id="update" class="ghost">一键更新（git pull + 重启）</button>
 </fieldset>
 <fieldset><legend>脚本</legend>
@@ -138,10 +137,5 @@ $("update").onclick=async()=>{
   const r=await fetch("/api/update",{method:"POST",headers:{"x-admin-token":token}});
   const j=await r.json().catch(()=>({}));
   $("msg").textContent=j.ok?"更新完成，重启中":("更新失败: "+(j.log||""));
-};
-$("restart").onclick=async()=>{
-  await $("save").onclick();
-  await fetch("/api/restart",{method:"POST",headers:{"x-admin-token":token}});
-  $("msg").textContent="重启中，几秒后用新端口打开";
 };
 </script></body></html>
