@@ -8,7 +8,10 @@ const path = require("path");
 const crypto = require("crypto");
 const { Client } = require("ssh2");
 
-const PORT = Number(process.env.PORT || 8787);
+const SETTINGS_FILE_EARLY = process.env.SETTINGS_FILE || path.join(__dirname, "settings.json");
+let _savedPort = 0;
+try { _savedPort = Number(JSON.parse(fs.readFileSync(SETTINGS_FILE_EARLY, "utf8")).port) || 0; } catch {}
+const PORT = _savedPort || Number(process.env.PORT || 8787);
 const HOST = process.env.HOST || "127.0.0.1";
 // 登录密码：LOGIN_PASSWORD 环境变量自定义；没有就读/写 token 文件自动生成，重启不变
 const TOKEN_FILE = process.env.TOKEN_FILE || path.join(__dirname, ".admin-token");
@@ -33,7 +36,7 @@ const ALLOWED_ENV = [
 const jobs = new Map();
 // 后台设置（/admin 管理）：脚本地址 + 默认搭建参数，存 settings.json
 const SETTINGS_FILE = process.env.SETTINGS_FILE || path.join(__dirname, "settings.json");
-let settings = { scriptUrl: "", defaults: {} };
+let settings = { scriptUrl: "", defaults: {}, port: 0 };
 try { settings = { ...settings, ...JSON.parse(fs.readFileSync(SETTINGS_FILE, "utf8")) }; } catch {}
 function saveSettings() {
   try { fs.writeFileSync(SETTINGS_FILE, JSON.stringify(settings, null, 2), { mode: 0o600 }); } catch {}
@@ -146,6 +149,11 @@ const handler = (req, res) => {
                        : json(res, 401, { error: "密码不对" });
   }
   if (!authed(req)) return json(res, 401, { error: "请先登录" });
+  if (req.method === "POST" && url.pathname === "/api/restart") {
+    json(res, 200, { ok: true });
+    setTimeout(() => process.exit(0), 300);  // systemd Restart=always 拉起
+    return;
+  }
   if (req.method === "GET" && url.pathname === "/api/settings") {
     return json(res, 200, settings);
   }
@@ -164,6 +172,11 @@ const handler = (req, res) => {
         return json(res, 200, { ok: true });
       }
       if (typeof cfg.scriptUrl === "string") settings.scriptUrl = cfg.scriptUrl.trim();
+      if (cfg.port !== undefined) {
+        const port = Number(cfg.port) || 0;
+        if (port && (port < 1 || port > 65535)) return json(res, 400, { error: "端口不对" });
+        settings.port = port;
+      }
       if (cfg.defaults && typeof cfg.defaults === "object") {
         settings.defaults = {};
         for (const k of ALLOWED_ENV) {
