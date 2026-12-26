@@ -56,7 +56,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.26.2"
+SCRIPT_VERSION="2.26.3"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -151,28 +151,37 @@ build_hy2_payload() {
   }'
 }
 
-build_routing_rules() { # $1=出口标签 warp-masque|direct
+build_routing_rules() { # $1=出口标签 warp-masque|direct（中文注释，LP 已移除）
   jq -n --arg exit "$1" --arg udp443 "${UDP443_MODE:-warp}" '
   [
-    {type: "field", inboundTag: ["api"], outboundTag: "api"},
-    {type: "field", ip: ["geoip:cn"], port: "53,853", network: "tcp,udp",
+    {type: "field", enabled: true, comment: "API 放行",
+     inboundTag: ["api"], outboundTag: "api"},
+    {type: "field", enabled: true, comment: "拦截53,853端口",
+     ip: ["geoip:cn"], port: "53,853", network: "tcp,udp",
      outboundTag: "blocked"},
-    {type: "field", domain: ["geosite:category-httpdns-cn"],
-     outboundTag: "blocked"},
-    {type: "field", ip: ["geoip:private"], outboundTag: "blocked"},
-    {type: "field", domain: ["geosite:category-ads-all"],
-     outboundTag: "blocked"},
-    {type: "field", protocol: ["bittorrent"], outboundTag: "blocked"},
-    {type: "field", domain: ["geosite:cn", "regexp:.*\\.cn$"],
-     outboundTag: "direct"},
-    {type: "field", ip: ["geoip:cn"], outboundTag: "direct"},
-    {type: "field", network: "udp", port: "3478,5349,19302-19309",
-     outboundTag: $exit}
+    {type: "field", enabled: true, comment: "拦截国内DNS",
+     domain: ["geosite:category-httpdns-cn"], outboundTag: "blocked"},
+    {type: "field", enabled: true, comment: "拦截私有 IP",
+     ip: ["geoip:private"], outboundTag: "blocked"},
+    {type: "field", enabled: true, comment: "拦截广告",
+     domain: ["geosite:category-ads-all"], outboundTag: "blocked"},
+    {type: "field", enabled: true, comment: "拦截 BT 下载",
+     protocol: ["bittorrent"], outboundTag: "blocked"},
+    {type: "field", enabled: true, comment: "国内域名直连",
+     domain: ["geosite:cn", "regexp:.*\\.cn$"], outboundTag: "direct"},
+    {type: "field", enabled: true, comment: "国内IP直连",
+     ip: ["geoip:cn"], outboundTag: "direct"},
+    {type: "field", enabled: true,
+     comment: (if $exit == "warp-masque" then "语音/STUN 走 WARP" else "语音/STUN 直连" end),
+     network: "udp", port: "3478,5349,19302-19309", outboundTag: $exit}
   ]
   + (if $udp443 == "block"
-     then [{type: "field", network: "udp", port: "443", outboundTag: "blocked"}]
+     then [{type: "field", enabled: true, comment: "拦截国外 QUIC",
+            network: "udp", port: "443", outboundTag: "blocked"}]
      else [] end)
-  + [{type: "field", network: "tcp,udp", outboundTag: $exit}]'
+  + [{type: "field", enabled: true,
+      comment: (if $exit == "warp-masque" then "兜底走 WARP" else "兜底直连" end),
+      network: "tcp,udp", outboundTag: $exit}]'
 }
 
 # Clash 订阅分流（写入 subClashRules，面板合并进生成的 Clash 配置；
