@@ -12,8 +12,8 @@ SSH 密码/私钥、CF token 只在后端内存中使用，不落盘、不记日
 ```bash
 git clone https://github.com/hello-y4/3x-ui-oneclick.git
 cd 3x-ui-oneclick/web
-openssl rand -hex 24   # 生成 ADMIN_TOKEN，填进 docker-compose.yml
 docker compose up -d
+docker logs 3x-ui-oneclick-web   # ADMIN_TOKEN 自动生成，看日志
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8787/   # 返回 200 正常
 ```
 
@@ -24,7 +24,7 @@ apt-get update && apt-get install -y nodejs npm git
 git clone https://github.com/hello-y4/3x-ui-oneclick.git
 cd 3x-ui-oneclick/web
 npm install
-ADMIN_TOKEN=$(openssl rand -hex 24) node server.js   # 记下这个 token，网页里要填
+node server.js   # ADMIN_TOKEN 自动生成并打印，记下来网页里填
 ```
 
 常驻运行（systemd），把 ADMIN_TOKEN 换成你定的长随机串：
@@ -67,8 +67,7 @@ npx wrangler deploy
 
 ## ADMIN_TOKEN 是什么
 
-自己定的长随机串（至少 12 位），相当于这个 Web UI 的管理密码。
-服务端启动时设置，网页里填同一个，不对就拒绝部署。生成：`openssl rand -hex 24`。
+这个 Web UI 的管理密码。VPS 版不设置就自动生成并打印到日志（Docker 看 `docker logs`）；也可以自己定长随机串（至少 12 位）通过环境变量设置。网页里填同一个，不对就拒绝部署。
 
 ## 使用
 

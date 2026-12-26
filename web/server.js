@@ -9,14 +9,15 @@ const { Client } = require("ssh2");
 
 const PORT = Number(process.env.PORT || 8787);
 const HOST = process.env.HOST || "127.0.0.1";
-const ADMIN_TOKEN = process.env.ADMIN_TOKEN || "";
+const ADMIN_TOKEN = process.env.ADMIN_TOKEN || crypto.randomBytes(24).toString("hex");
 const SCRIPT_URL =
   process.env.SCRIPT_URL ||
   "https://raw.githubusercontent.com/hello-y4/3x-ui-oneclick/main/install-3x-ui-dual.sh";
-if (!ADMIN_TOKEN || ADMIN_TOKEN.length < 12) {
-  console.error("请先设置 ADMIN_TOKEN（至少 12 位）再启动");
+if (ADMIN_TOKEN.length < 12) {
+  console.error("ADMIN_TOKEN 至少 12 位");
   process.exit(1);
 }
+if (!process.env.ADMIN_TOKEN) console.log("ADMIN_TOKEN 已自动生成: " + ADMIN_TOKEN);
 
 const ALLOWED_ENV = [
   "MODE", "DOMAIN", "PANEL_SUB", "SUB_SUB", "NODE_SUB",
