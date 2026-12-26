@@ -57,7 +57,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.12.0"
+SCRIPT_VERSION="2.12.1"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -532,7 +532,7 @@ prompt_port_mix() { # $1=变量名 $2=提示 $3=tcp|both
     local var="$1" text="$2" proto="$3" val=""
     if [[ -n "${!var:-}" ]]; then return; fi
     if [[ -t 0 ]]; then
-      read -r -p "$text（直接回车随机分配，或输入自定义端口）: " val || true
+      read -r -p "$text（自定义填数字，回车随机分配）: " val || true
     fi
     if [[ -n "$val" ]]; then
       printf -v "$var" '%s' "$val"
