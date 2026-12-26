@@ -3,15 +3,32 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>3x-ui 一键搭建</title>
 <style>
-body{font-family:system-ui,sans-serif;max-width:760px;margin:24px auto;padding:0 16px;line-height:1.5}
-fieldset{margin:14px 0;border:1px solid #ccc;border-radius:8px}
-label{display:block;margin:8px 0 2px;font-size:14px}
-input,select,textarea{width:100%;padding:8px;box-sizing:border-box}
+:root{--salt:#f4fbf8;--card:rgba(255,255,255,.72);--ink:#173f36;--muted:#5b8578;
+--mint-50:#e6f7f0;--mint-100:#cdeedd;--mint-300:#8fd8bd;--mint-500:#3dbb8f;
+--border:rgba(61,187,143,.30);--shadow:rgba(20,112,92,.16)}
+@media(prefers-color-scheme:dark){:root{--salt:#07231d;--card:rgba(10,46,38,.72);
+--ink:#e2fff4;--muted:#93c4b2;--mint-50:#0a2e26;--mint-100:#0e3d31;
+--mint-300:#2f8a6d;--mint-500:#4fd3a5;--border:rgba(79,211,165,.32);--shadow:rgba(0,0,0,.35)}}
+*{box-sizing:border-box}
+body{font-family:system-ui,sans-serif;max-width:760px;margin:24px auto;padding:0 16px;
+line-height:1.5;background:var(--salt);color:var(--ink)}
+fieldset{margin:14px 0;border:1px solid var(--border);border-radius:14px;
+background:var(--card);box-shadow:0 8px 24px var(--shadow);padding:14px 18px}
+legend{font-weight:600;color:var(--mint-500);padding:0 6px}
+label{display:block;margin:8px 0 2px;font-size:14px;color:var(--muted)}
+input,select,textarea{width:100%;padding:9px 11px;border:1px solid var(--border);
+border-radius:10px;background:var(--mint-50);color:var(--ink);font-size:15px}
+input:focus,select:focus,textarea:focus{outline:2px solid var(--mint-300)}
 .row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
-button{padding:10px 22px;font-size:16px;cursor:pointer}
-#log{background:#111;color:#ddd;padding:12px;height:380px;overflow:auto;white-space:pre-wrap;border-radius:8px}
+@media(max-width:560px){.row{grid-template-columns:1fr}}
+button{width:100%;padding:13px;font-size:17px;font-weight:600;cursor:pointer;border:0;
+border-radius:12px;color:#fff;background:linear-gradient(135deg,var(--mint-500),#14705c);
+box-shadow:0 8px 20px var(--shadow)}
+button:active{transform:translateY(1px)}
+#log{background:#07231d;color:#cdeedd;padding:14px;height:380px;overflow:auto;
+white-space:pre-wrap;border-radius:14px;border:1px solid var(--border);font-size:13px}
 </style></head><body>
-<header style="text-align:center;margin:8px 0 4px"><h1 style="margin:0;font-size:28px">3x-ui 一键搭建</h1><p style="color:#666;margin:6px 0 0">填 SSH 和参数，远程部署到目标 VPS</p></header>
+<header style="text-align:center;margin:8px 0 4px"><h1 style="margin:0;font-size:28px">3x-ui 一键搭建</h1><p style="color:var(--muted);margin:6px 0 0">填 SSH 和参数，远程部署到目标 VPS</p></header>
 <fieldset><legend>管理</legend>
 <label>ADMIN_TOKEN</label><input id="admin" type="password">
 </fieldset>
