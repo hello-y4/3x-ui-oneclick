@@ -2,6 +2,7 @@
 // 安全：登录密码自定义（LOGIN_PASSWORD 环境变量），不设置则自动生成存 .admin-token。
 // SSH 密码/私钥、CF token 只在内存中使用，不落盘、不记日志。
 const http = require("http");
+const https = require("https");
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
@@ -106,7 +107,7 @@ function startJob(cfg) {
   return id;
 }
 
-const server = http.createServer((req, res) => {
+const handler = (req, res) => {
   const url = new URL(req.url, "http://x");
   // 前端可放 CF Pages 跨域调用（仍需 ADMIN_TOKEN）
   res.setHeader("Access-Control-Allow-Origin", "*");
@@ -204,8 +205,16 @@ const server = http.createServer((req, res) => {
     return;
   }
   json(res, 404, { error: "not found" });
-});
+};
+// HTTPS：CERT_FILE/KEY_FILE 指定，或自动用 /etc/ssl/node 下已有域名证书
+const CERT_FILE = process.env.CERT_FILE || "/etc/ssl/node/fullchain.pem";
+const KEY_FILE = process.env.KEY_FILE || "/etc/ssl/node/key.pem";
+let server;
+try {
+  server = https.createServer(
+    { cert: fs.readFileSync(CERT_FILE), key: fs.readFileSync(KEY_FILE) }, handler);
+} catch { server = http.createServer(handler); }
 server.listen(PORT, HOST, () => {
-  console.log(`3x-ui Web UI: http://${HOST}:${PORT}`);
+  console.log(`3x-ui Web UI: ${server instanceof https.Server ? "https" : "http"}://${HOST}:${PORT}`);
   console.log(SETUP_REQUIRED ? "首次运行：打开网页设置登录密码" : "登录密码: " + (LOGIN_PASSWORD || "（未设置）"));
 });
