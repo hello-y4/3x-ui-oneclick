@@ -34,6 +34,7 @@ if (process.env.LOGIN_PASSWORD) {
     const saved = fs.readFileSync(TOKEN_FILE, "utf8").trim();
     PASSWORD_HASH = saved.startsWith("scrypt$") ? saved : (saved ? hashPassword(saved) : "");
     if (saved && !saved.startsWith("scrypt$")) savePassword(saved);  // 旧明文迁移
+    if (!PASSWORD_HASH) SETUP_REQUIRED = true;  // 后台必须设密码
   } catch { SETUP_REQUIRED = true; }
 }
 const SCRIPT_URL =
@@ -88,7 +89,7 @@ function json(res, code, obj) {
   res.end(JSON.stringify(obj));
 }
 function authed(req) {
-  if (!PASSWORD_HASH) return true;  // 未设密码
+  if (!PASSWORD_HASH) return false;  // 未设密码先去 /admin 设置
   const t = req.headers["x-admin-token"] || "";
   const [, salt, hash] = PASSWORD_HASH.split("$");
   const calc = crypto.scryptSync(t, salt, 32);
@@ -178,7 +179,7 @@ const handler = (req, res) => {
     req.on("end", () => {
       let pw = "";
       try { pw = JSON.parse(body).password || ""; } catch {}
-      if (pw && pw.length < 8) return json(res, 400, { error: "密码至少 8 位" });
+      if (pw.length < 8) return json(res, 400, { error: "密码至少 8 位" });
       savePassword(pw);
       json(res, 200, { ok: true });
     });
@@ -208,7 +209,7 @@ const handler = (req, res) => {
       try { cfg = JSON.parse(body); } catch { return json(res, 400, { error: "JSON 格式不对" }); }
       if (url.pathname === "/api/password") {
         const pw = cfg.password || "";
-        if (pw && pw.length < 8) return json(res, 400, { error: "密码至少 8 位" });
+        if (pw.length < 8) return json(res, 400, { error: "密码至少 8 位" });
         savePassword(pw);
         return json(res, 200, { ok: true });
       }
