@@ -52,7 +52,7 @@ button{padding:10px 22px;font-size:16px;cursor:pointer}
 <button id="go">开始部署</button>
 <h3>日志</h3><div id="log"></div>
 <script>
-const $=id=>document.getElementById(id);$("api_base").value=localStorage.api_base||"";
+const $=id=>document.getElementById(id);$("api_base").value=localStorage.api_base||"";$("admin").value=localStorage.admin_token||"";
 $("go").onclick=async()=>{
   const env={};
   for(const k of ["MODE","DOMAIN","PANEL_PORT","SUB_PORT","NODE_PORT","NODE_MODE","BASE_PATH","SUB_PATH","PANEL_USER","PANEL_PASS","WARP_MODE","ROUTING_MODE","XUI_SOURCE","REALITY_DEST","CF_API_TOKEN","ACCESS_EMAIL"]){
@@ -62,7 +62,7 @@ $("go").onclick=async()=>{
   if(subs[0])env.PANEL_SUB=subs[0]; if(subs[1])env.SUB_SUB=subs[1]; if(subs[2])env.NODE_SUB=subs[2];
   if($("RECONFIGURE").checked)env.RECONFIGURE="1";
   $("log").textContent="提交中…\n";
-  const base=$("api_base").value.replace(/\/$/,"");localStorage.api_base=base;
+  const base=$("api_base").value.replace(/\/$/,"");localStorage.api_base=base;localStorage.admin_token=$("admin").value;
   const r=await fetch(base+"/api/deploy",{method:"POST",
     headers:{"Content-Type":"application/json","x-admin-token":$("admin").value},
     body:JSON.stringify({ssh:{host:$("ssh_host").value,port:$("ssh_port").value,
