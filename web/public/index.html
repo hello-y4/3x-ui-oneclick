@@ -81,7 +81,7 @@ let token=localStorage.login_token||"";
 async function tryLogin(pw){
   const r=await fetch(base+"/api/login",{method:"POST",headers:{"x-admin-token":pw}});
   if(r.ok){token=pw;localStorage.login_token=pw;
-    $("login").style.display="none";$("app").style.display="block";return true;}
+    $("login").style.display="none";$("app").style.display="block";loadDefaults();return true;}
   return false;
 }
 let setupMode=false;
@@ -91,7 +91,15 @@ async function doSetup(pw){
   const j=await r.json().catch(()=>({}));
   if(!r.ok){$("login_err").textContent=j.error||"设置失败";return;}
   token=pw;localStorage.login_token=pw;
-  $("login").style.display="none";$("app").style.display="block";
+  $("login").style.display="none";$("app").style.display="block";loadDefaults();
+}
+async function loadDefaults(){
+  try{
+    const st=await (await fetch(base+"/api/settings",{headers:{"x-admin-token":token}})).json();
+    for(const [k,v] of Object.entries(st.defaults||{})){
+      if($(k)) $(k).value=v;
+    }
+  }catch{}
 }
 $("login_btn").onclick=async()=>{
   const pw=$("login_pass").value;
@@ -113,7 +121,7 @@ $("login_pass").onkeydown=e=>{if(e.key==="Enter")$("login_btn").click();};
       $("skip_btn").style.display="block";
       return;
     }
-    if(!st.auth){$("login").style.display="none";$("app").style.display="block";return;}
+    if(!st.auth){$("login").style.display="none";$("app").style.display="block";loadDefaults();return;}
   }catch{}
   if(token) tryLogin(token);
 })();

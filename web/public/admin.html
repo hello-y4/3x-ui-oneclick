@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>后台管理 · 3x-ui 一键搭建</title>
+<style>
+:root{--salt:#f4fbf8;--card:rgba(255,255,255,.72);--ink:#173f36;--muted:#5b8578;
+--mint-50:#e6f7f0;--mint-100:#cdeedd;--mint-300:#8fd8bd;--mint-500:#3dbb8f;
+--border:rgba(61,187,143,.30);--shadow:rgba(20,112,92,.16)}
+@media(prefers-color-scheme:dark){:root{--salt:#07231d;--card:rgba(10,46,38,.72);
+--ink:#e2fff4;--muted:#93c4b2;--mint-50:#0a2e26;--mint-100:#0e3d31;
+--mint-300:#2f8a6d;--mint-500:#4fd3a5;--border:rgba(79,211,165,.32);--shadow:rgba(0,0,0,.35)}}
+*{box-sizing:border-box}
+body{font-family:system-ui,sans-serif;max-width:760px;margin:24px auto;padding:0 16px;
+line-height:1.5;background:var(--salt);color:var(--ink)}
+fieldset{margin:14px 0;border:1px solid var(--border);border-radius:14px;
+background:var(--card);box-shadow:0 8px 24px var(--shadow);padding:14px 18px}
+legend{font-weight:600;color:var(--mint-500);padding:0 6px}
+label{display:block;margin:8px 0 2px;font-size:14px;color:var(--muted)}
+input,select{width:100%;padding:9px 11px;border:1px solid var(--border);
+border-radius:10px;background:var(--mint-50);color:var(--ink);font-size:15px}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+@media(max-width:560px){.row{grid-template-columns:1fr}}
+button{width:100%;padding:12px;font-size:16px;font-weight:600;cursor:pointer;border:0;
+border-radius:12px;color:#fff;background:linear-gradient(135deg,var(--mint-500),#14705c)}
+button.ghost{background:var(--mint-100);color:var(--ink);margin-top:10px}
+#msg{min-height:1.4em;color:var(--mint-500)}
+#login{max-width:380px;margin:12vh auto}
+#app{display:none}
+</style></head><body>
+<div id="login">
+<header style="text-align:center"><h1 style="margin:0;font-size:28px">后台管理</h1>
+<p style="color:var(--muted)">请输入登录密码</p></header>
+<fieldset><label>密码</label><input id="login_pass" type="password">
+<p id="login_err" style="color:#c0392b;min-height:1.2em"></p>
+<button id="login_btn">登录</button></fieldset>
+</div>
+<div id="app">
+<header style="text-align:center;margin:8px 0 4px"><h1 style="margin:0;font-size:28px">后台管理</h1>
+<p style="color:var(--muted);margin:6px 0 0"><a href="/" style="color:var(--mint-500)">返回搭建页面</a></p></header>
+<fieldset><legend>登录密码</legend>
+<label>新密码（至少 8 位）</label><input id="new_pass" type="password">
+<button id="save_pass" style="margin-top:12px">修改密码</button>
+<button id="clear_pass" class="ghost">不用密码</button>
+</fieldset>
+<fieldset><legend>脚本</legend>
+<label>搭建脚本地址（空=官方仓库默认）</label><input id="scriptUrl" placeholder="https://raw.githubusercontent.com/hello-y4/3x-ui-oneclick/main/install-3x-ui-dual.sh">
+</fieldset>
+<fieldset><legend>默认搭建参数</legend>
+<div class="row"><div><label>模式</label><select id="MODE">
+<option value="">不预设</option><option value="pure">1 纯 3x-ui 版</option><option value="tunnel">2 3x-ui + Tunnel 版</option></select></div>
+<div><label>域名</label><input id="DOMAIN"></div></div>
+<div class="row"><div><label>面板端口</label><input id="PANEL_PORT"></div>
+<div><label>订阅端口</label><input id="SUB_PORT"></div></div>
+<div class="row"><div><label>节点端口</label><input id="NODE_PORT"></div>
+<div><label>节点</label><select id="NODE_MODE">
+<option value="">不预设</option><option value="both">全选 XHTTP+Hy2</option><option value="xhttp">单一 XHTTP+REALITY</option>
+<option value="hy2">单一 Hysteria2</option><option value="none">不建节点</option></select></div></div>
+<div class="row"><div><label>订阅路径</label><input id="SUB_PATH"></div>
+<div><label>出口</label><select id="WARP_MODE">
+<option value="">不预设</option><option value="warp-masque">warp-masque</option><option value="direct">直连</option></select></div></div>
+<div class="row"><div><label>服务端路由</label><select id="ROUTING_MODE">
+<option value="">不预设</option><option value="full">完整写入</option><option value="none">不写</option></select></div>
+<div><label>版本</label><select id="XUI_SOURCE">
+<option value="">不预设</option><option value="official">官方最新</option><option value="mirror">本地仓库现有</option></select></div></div>
+<label>REALITY 目标</label><input id="REALITY_DEST">
+<label>Access 邮箱</label><input id="ACCESS_EMAIL">
+</fieldset>
+<button id="save">保存设置</button>
+<p id="msg"></p>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+let token=localStorage.login_token||"";
+const FIELDS=["MODE","DOMAIN","PANEL_PORT","SUB_PORT","NODE_PORT","NODE_MODE","SUB_PATH","WARP_MODE","ROUTING_MODE","XUI_SOURCE","REALITY_DEST","ACCESS_EMAIL"];
+async function enter(){
+  $("login").style.display="none";$("app").style.display="block";
+  const st=await (await fetch("/api/settings",{headers:{"x-admin-token":token}})).json();
+  $("scriptUrl").value=st.scriptUrl||"";
+  for(const k of FIELDS) if(st.defaults&&st.defaults[k]) $(k).value=st.defaults[k];
+}
+async function tryLogin(pw){
+  const r=await fetch("/api/login",{method:"POST",headers:{"x-admin-token":pw}});
+  if(r.ok){token=pw;localStorage.login_token=pw;enter();return true;}
+  return false;
+}
+$("login_btn").onclick=async()=>{
+  if(!await tryLogin($("login_pass").value)) $("login_err").textContent="密码不对";
+};
+$("login_pass").onkeydown=e=>{if(e.key==="Enter")$("login_btn").click();};
+(async()=>{
+  const st=await (await fetch("/api/status")).json().catch(()=>({}));
+  if(st.setup){location.href="/";return;}
+  if(!st.auth){enter();return;}
+  if(token) tryLogin(token);
+})();
+$("save").onclick=async()=>{
+  const defaults={};
+  for(const k of FIELDS) if($(k).value) defaults[k]=$(k).value;
+  const r=await fetch("/api/settings",{method:"POST",
+    headers:{"Content-Type":"application/json","x-admin-token":token},
+    body:JSON.stringify({scriptUrl:$("scriptUrl").value,defaults})});
+  $("msg").textContent=r.ok?"已保存":"保存失败";
+};
+async function setPass(pw){
+  const r=await fetch("/api/password",{method:"POST",
+    headers:{"Content-Type":"application/json","x-admin-token":token},
+    body:JSON.stringify({password:pw})});
+  const j=await r.json().catch(()=>({}));
+  if(r.ok){token=pw;localStorage.login_token=pw;$("msg").textContent=pw?"密码已修改":"已改为不用密码";}
+  else $("msg").textContent=j.error||"修改失败";
+}
+$("save_pass").onclick=()=>{
+  if($("new_pass").value.length<8){$("msg").textContent="密码至少 8 位";return;}
+  setPass($("new_pass").value);
+};
+$("clear_pass").onclick=()=>setPass("");
+</script></body></html>

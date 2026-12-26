@@ -30,6 +30,13 @@ const ALLOWED_ENV = [
   "RECONFIGURE", "REPLACE_TUNNEL",
 ];
 const jobs = new Map();
+// 后台设置（/admin 管理）：脚本地址 + 默认搭建参数，存 settings.json
+const SETTINGS_FILE = process.env.SETTINGS_FILE || path.join(__dirname, "settings.json");
+let settings = { scriptUrl: "", defaults: {} };
+try { settings = { ...settings, ...JSON.parse(fs.readFileSync(SETTINGS_FILE, "utf8")) }; } catch {}
+function saveSettings() {
+  try { fs.writeFileSync(SETTINGS_FILE, JSON.stringify(settings, null, 2), { mode: 0o600 }); } catch {}
+}
 
 function json(res, code, obj) {
   res.writeHead(code, { "Content-Type": "application/json; charset=utf-8" });
@@ -69,8 +76,9 @@ function startJob(cfg) {
   }
   const envStr = Object.entries(env)
     .map(([k, v]) => `${k}=${shellQuote(v)}`).join(" ");
+  const scriptUrl = settings.scriptUrl || SCRIPT_URL;
   const cmd =
-    `curl -fsSL ${shellQuote(SCRIPT_URL + "?t=" + Date.now())} -o /root/install-3x-ui-dual.sh` +
+    `curl -fsSL ${shellQuote(scriptUrl + "?t=" + Date.now())} -o /root/install-3x-ui-dual.sh` +
     ` && ${envStr} bash /root/install-3x-ui-dual.sh`;
 
   const conn = new Client();
@@ -109,6 +117,10 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
     return res.end(fs.readFileSync(path.join(__dirname, "public", "index.html")));
   }
+  if (req.method === "GET" && url.pathname === "/admin") {
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    return res.end(fs.readFileSync(path.join(__dirname, "public", "admin.html")));
+  }
   if (!url.pathname.startsWith("/api/")) return json(res, 404, { error: "not found" });
   if (req.method === "GET" && url.pathname === "/api/status") {
     return json(res, 200, { setup: SETUP_REQUIRED, auth: !!LOGIN_PASSWORD });
@@ -133,6 +145,35 @@ const server = http.createServer((req, res) => {
                        : json(res, 401, { error: "密码不对" });
   }
   if (!authed(req)) return json(res, 401, { error: "请先登录" });
+  if (req.method === "GET" && url.pathname === "/api/settings") {
+    return json(res, 200, settings);
+  }
+  if (req.method === "POST" && (url.pathname === "/api/settings" || url.pathname === "/api/password")) {
+    let body = "";
+    req.on("data", (d) => { body += d; if (body.length > 50000) req.destroy(); });
+    req.on("end", () => {
+      let cfg;
+      try { cfg = JSON.parse(body); } catch { return json(res, 400, { error: "JSON 格式不对" }); }
+      if (url.pathname === "/api/password") {
+        const pw = cfg.password || "";
+        if (pw && pw.length < 8) return json(res, 400, { error: "密码至少 8 位" });
+        LOGIN_PASSWORD = pw;
+        SETUP_REQUIRED = false;
+        try { fs.writeFileSync(TOKEN_FILE, pw, { mode: 0o600 }); } catch {}
+        return json(res, 200, { ok: true });
+      }
+      if (typeof cfg.scriptUrl === "string") settings.scriptUrl = cfg.scriptUrl.trim();
+      if (cfg.defaults && typeof cfg.defaults === "object") {
+        settings.defaults = {};
+        for (const k of ALLOWED_ENV) {
+          if (cfg.defaults[k]) settings.defaults[k] = String(cfg.defaults[k]);
+        }
+      }
+      saveSettings();
+      json(res, 200, { ok: true });
+    });
+    return;
+  }
 
   if (req.method === "POST" && url.pathname === "/api/deploy") {
     let body = "";
