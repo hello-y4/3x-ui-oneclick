@@ -56,7 +56,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.26.0"
+SCRIPT_VERSION="2.26.1"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -801,6 +801,8 @@ trap 'warn "脚本在第 $LINENO 行出错，已停止。已完成步骤不会�
 log "系统更新并安装依赖"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
+apt-get install -y -o Dpkg::Options::=--force-confold curl wget tar jq python3 ca-certificates iproute2 openssl cron iptables socat
+systemctl enable --now cron >/dev/null 2>&1 || true
 # ---------- Cloudflare DNS：节点灰云 A 记录 ----------
 cf_api() { # $1=方法 $2=路径 $3=JSON 文件（可空）
   local method="$1" path="$2" data="${3:-}"
