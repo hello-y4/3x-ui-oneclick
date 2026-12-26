@@ -26,7 +26,7 @@
 #
 # 环境变量：
 #   MODE            pure | tunnel（不填则菜单选择）
-#   DOMAIN          根域名（必填）
+#   DOMAIN          根域名（回车/不填 = 用公网 IP 直连，自动纯版+自签证书）
 #   PANEL_SUB/SUB_SUB/NODE_SUB  面板/订阅/节点子域名前缀（回车随机生成）
 #   PANEL_PORT/SUB_PORT/NODE_PORT  预设端口（给了就不再问）
 #   NODE_MODE       both | xhttp | hy2 | none，默认 both
@@ -57,7 +57,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.14.1"
+SCRIPT_VERSION="2.15.0"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -493,10 +493,25 @@ if [[ -z "${MODE:-}" ]]; then
 fi
 case "$MODE" in pure|tunnel) ;; *) die "MODE 只能是 pure 或 tunnel" ;; esac
 
-prompt DOMAIN "根域名（如 example.com）" ""
-[[ -n "${DOMAIN:-}" ]] || die "必须提供 DOMAIN（交互输入或环境变量）"
+prompt DOMAIN "根域名（如 example.com，回车用公网 IP）" ""
 DOMAIN="${DOMAIN#https://}"; DOMAIN="${DOMAIN#http://}"; DOMAIN="${DOMAIN%/}"
-[[ "$DOMAIN" =~ ^[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]] || die "域名格式不对: $DOMAIN"
+IP_MODE=0
+if [[ -z "$DOMAIN" ]]; then
+  IP_MODE=1
+  if [[ -z "${PUBLIC_IP:-}" ]]; then
+    PUBLIC_IP="$(curl -4 -fsS --max-time 10 https://api.ipify.org || true)"
+    [[ -n "$PUBLIC_IP" ]] || PUBLIC_IP="$(curl -4 -fsS --max-time 10 https://icanhazip.com || true)"
+  fi
+  [[ "$PUBLIC_IP" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+    || die "探测不到公网 IPv4，请用 PUBLIC_IP= 指定"
+  if [[ "$MODE" == tunnel ]]; then
+    warn "IP 直连没有域名，Tunnel 用不了，自动切换纯 3x-ui 版"
+    MODE="pure"
+  fi
+  log "IP 直连模式: $PUBLIC_IP（自签证书，浏览器会提示不安全）"
+else
+  [[ "$DOMAIN" =~ ^[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]] || die "域名格式不对: $DOMAIN"
+fi
 
 prompt_sub_required() { # $1=变量名 $2=提示（自定义填，回车随机）
   local var="$1" text="$2" val=""
@@ -514,11 +529,15 @@ prompt_sub_required() { # $1=变量名 $2=提示（自定义填，回车随机�
   fi
   printf -v "$var" '%s' "$val"
 }
-prompt_sub_required PANEL_SUB "面板子域名前缀"
-prompt_sub_required SUB_SUB "订阅子域名前缀"
-prompt_sub_required NODE_SUB "节点子域名前缀"
-[[ "$PANEL_SUB" != "$SUB_SUB" && "$PANEL_SUB" != "$NODE_SUB" \
-   && "$SUB_SUB" != "$NODE_SUB" ]] || die "面板/订阅/节点子域名前缀不能相同"
+if [[ "$IP_MODE" == 1 ]]; then
+  PANEL_SUB=""; SUB_SUB=""; NODE_SUB=""
+else
+  prompt_sub_required PANEL_SUB "面板子域名前缀"
+  prompt_sub_required SUB_SUB "订阅子域名前缀"
+  prompt_sub_required NODE_SUB "节点子域名前缀"
+  [[ "$PANEL_SUB" != "$SUB_SUB" && "$PANEL_SUB" != "$NODE_SUB" \
+     && "$SUB_SUB" != "$NODE_SUB" ]] || die "面板/订阅/节点子域名前缀不能相同"
+fi
 rand_free_port() { # $1=tcp|both（both 时 TCP+UDP 都空闲，节点端口用）
   local cand i
   for i in $(seq 1 50); do
@@ -574,13 +593,13 @@ prompt WARP_MODE "出口 warp-masque/直连(direct)" "warp-masque"
 prompt ROUTING_MODE "服务端路由 full/none" "full"
 prompt XUI_VERSION "3x-ui 版本" "latest"
 prompt XUI_SOURCE "安装包来源 mirror(本地仓库)/official(官方)" "mirror"
-prompt ACME_EMAIL "acme.sh 邮箱" "admin@$DOMAIN"
+[[ "$IP_MODE" == 1 ]] || prompt ACME_EMAIL "acme.sh 邮箱" "admin@$DOMAIN"
 if [[ "$MODE" == tunnel ]]; then
   prompt_secret TUNNEL_TOKEN "Cloudflare Tunnel token"
 else
   TUNNEL_TOKEN=""
 fi
-prompt_secret CF_API_TOKEN "Cloudflare API token（Zone Read + DNS Edit）"
+[[ "$IP_MODE" == 1 ]] || prompt_secret CF_API_TOKEN "Cloudflare API token（Zone Read + DNS Edit）"
 if [[ -n "${CF_API_TOKEN:-}" ]]; then
   prompt CF_ZONE_ID "Cloudflare Zone ID" ""
   [[ -n "${CF_ZONE_ID:-}" ]] || die "给了 CF_API_TOKEN 就必须给 CF_ZONE_ID"
@@ -594,10 +613,12 @@ if [[ -n "${CF_API_TOKEN:-}" ]]; then
   fi
 fi
 
-for _sub in "$PANEL_SUB" "$SUB_SUB" "$NODE_SUB"; do
-  [[ "$_sub" =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$ ]] \
-    || die "子域名前缀不合法: $_sub"
-done
+if [[ "$IP_MODE" == 0 ]]; then
+  for _sub in "$PANEL_SUB" "$SUB_SUB" "$NODE_SUB"; do
+    [[ "$_sub" =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$ ]] \
+      || die "子域名前缀不合法: $_sub"
+  done
+fi
 case "${UDP443_MODE:-warp}" in warp|block) ;; *) die "UDP443_MODE 只能是 warp/block" ;; esac
 [[ "$XUI_VERSION" == latest || "$XUI_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
   || die "XUI_VERSION 格式应为 latest 或 vX.Y.Z"
@@ -606,9 +627,13 @@ case "$XUI_SOURCE" in
   official|官方) XUI_SOURCE="official" ;;
   *) die "XUI_SOURCE 只能是 mirror/official" ;;
 esac
-PANEL_HOST="$PANEL_SUB.$DOMAIN"
-SUB_HOST="$SUB_SUB.$DOMAIN"
-NODE_HOST="$NODE_SUB.$DOMAIN"
+if [[ "$IP_MODE" == 1 ]]; then
+  PANEL_HOST="$PUBLIC_IP"; SUB_HOST="$PUBLIC_IP"; NODE_HOST="$PUBLIC_IP"
+else
+  PANEL_HOST="$PANEL_SUB.$DOMAIN"
+  SUB_HOST="$SUB_SUB.$DOMAIN"
+  NODE_HOST="$NODE_SUB.$DOMAIN"
+fi
 
 case "$NODE_MODE" in both|xhttp|hy2|none) ;; *) die "NODE_MODE 只能是 both/xhttp/hy2/none" ;; esac
 [[ "$ROUTING_MODE" == base ]] && ROUTING_MODE="full"
@@ -641,12 +666,12 @@ cat <<EOF
 模式    $([[ "$MODE" == tunnel ]] && echo "2) 3x-ui + Tunnel 版" || echo "1) 纯 3x-ui 版")
 面板    $PANEL_URL_PLAN
 订阅    $SUB_URL_PLAN
-节点    $NODE_HOST 灰云直连，模式 $NODE_MODE（TCP/UDP $NODE_PORT）
+节点    $NODE_HOST $([[ "$IP_MODE" == 1 ]] && echo "IP 直连" || echo "灰云直连")，模式 $NODE_MODE（TCP/UDP $NODE_PORT）
 出口    $([[ "$WARP_MODE" == warp-masque ]] && echo "warp-masque（注册 WARP 设备，兜底/STUN 走 WARP）" || echo "VPS 直连")
 路由    $ROUTING_MODE（完整 10 条 + Clash 订阅分流）
 版本    3x-ui $XUI_VERSION（来源 $([[ "$XUI_SOURCE" == mirror ]] && echo "本地仓库" || echo "官方")）
 Tunnel  $([[ "$MODE" == pure ]] && echo "不装" || ([[ -n "${TUNNEL_TOKEN:-}" || -n "${CF_ACCOUNT_ID:-}" ]] && echo "自动安装 cloudflared 服务" || echo "跳过，稍后手动装"))
-证书    $([[ -n "${CF_API_TOKEN:-}" ]] && echo "acme.sh DNS 验证签通配证书 + 自动建 A 记录" || echo "不自动签发")
+证书    $([[ "$IP_MODE" == 1 ]] && echo "IP 自签证书" || ([[ -n "${CF_API_TOKEN:-}" ]] && echo "acme.sh DNS 验证签通配证书 + 自动建 A 记录" || echo "不自动签发"))
 Tunnel自动化 $([[ "$MODE" == tunnel && -n "${CF_ACCOUNT_ID:-}" ]] && echo "建 Tunnel+路由+CNAME+Access（$ACCESS_EMAIL）" || echo "手动")
 防火墙  $([[ "${OPEN_ALL_PORTS:-1}" == 1 ]] && echo "开放本机全部端口（云安全组仍需控制台放行）" || echo "不动")
 ==========================================
@@ -655,7 +680,7 @@ if [[ "$DRY_RUN" == 1 ]]; then
   log "dry-run：未改动系统。正式运行去掉 --dry-run 即可。"
   exit 0
 fi
-if [[ "$NEED_HY2" == 1 && -z "${CF_API_TOKEN:-}" \
+if [[ "$NEED_HY2" == 1 && "$IP_MODE" == 0 && -z "${CF_API_TOKEN:-}" \
       && ! -f /etc/ssl/node/fullchain.pem ]]; then
   die "Hy2 需要节点证书：请提供 CF_API_TOKEN+CF_ZONE_ID 自动签发，或预先把证书放到 /etc/ssl/node/fullchain.pem 和 key.pem"
 fi
@@ -861,8 +886,17 @@ if [[ "$MODE" == tunnel && -n "${CF_API_TOKEN:-}" && -n "${CF_ACCOUNT_ID:-}" ]];
   fi
 fi
 
-# ---------- 节点证书（acme.sh + DNS 验证） ----------
-if [[ -n "${CF_API_TOKEN:-}" ]]; then
+# ---------- 节点证书（acme.sh + DNS 验证 / IP 自签） ----------
+if [[ "$IP_MODE" == 1 ]]; then
+  log "生成 IP 自签证书（$PUBLIC_IP）"
+  mkdir -p /etc/ssl/node
+  openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
+    -keyout /etc/ssl/node/key.pem -out /etc/ssl/node/fullchain.pem \
+    -subj "/CN=$PUBLIC_IP" -addext "subjectAltName=IP:$PUBLIC_IP" >/dev/null 2>&1 \
+    || die "自签证书生成失败（需要 openssl）"
+  chmod 600 /etc/ssl/node/key.pem
+  chmod 644 /etc/ssl/node/fullchain.pem
+elif [[ -n "${CF_API_TOKEN:-}" ]]; then
   log "签发通配证书 *.$DOMAIN（DNS 验证）"
   if [[ ! -x /root/.acme.sh/acme.sh ]]; then
     curl -fsSL https://get.acme.sh | sh -s "email=$ACME_EMAIL"
@@ -1038,7 +1072,7 @@ if [[ "$NEED_HY2" == 1 ]]; then
   cat >>"$SUMMARY" <<EOF
 Hy2 auth:   ${HY2_AUTH:-（尚未生成）}
 Hy2 Salamander 密码: ${HY2_OBFS_PASSWORD:-（尚未生成）}
-Hy2 证书:   /etc/ssl/node/fullchain.pem（acme.sh 自动续期）
+Hy2 证书:   /etc/ssl/node/fullchain.pem
 EOF
 fi
 if [[ "$MODE" == tunnel ]]; then
