@@ -65,13 +65,20 @@ white-space:pre-wrap;border-radius:14px;border:1px solid var(--border);font-size
 <label><input type="checkbox" id="RECONFIGURE" style="width:auto"> 已有安装，重新配置（RECONFIGURE=1）</label>
 </fieldset>
 <button id="go">开始部署</button>
-<h3>进度</h3><div style="background:var(--mint-100);border-radius:10px;height:18px;overflow:hidden"><div id="bar" style="height:100%;width:0;background:linear-gradient(90deg,var(--mint-500),#14705c);transition:width .5s"></div></div><p id="prog" style="color:var(--muted)">未开始</p>
+<div id="progress" style="display:none;margin-top:18px">
+<div style="display:flex;justify-content:space-between;align-items:center">
+<span style="font-weight:600;color:var(--mint-500)">部署进度</span>
+<span id="pct" style="color:var(--muted);font-size:14px">0%</span></div>
+<div style="background:var(--mint-100);border-radius:999px;height:14px;overflow:hidden;margin-top:8px;box-shadow:inset 0 1px 3px var(--shadow)">
+<div id="bar" style="height:100%;width:0;border-radius:999px;background:linear-gradient(90deg,var(--mint-300),var(--mint-500),#14705c);transition:width .6s ease"></div></div>
+<p id="prog" style="color:var(--muted);margin:8px 0 0"></p></div>
 <script>
 const $=id=>document.getElementById(id);
 let base=(new URLSearchParams(location.search).get("api")||"").replace(/\/$/,"");
 fetch(base+"/api/public-config").then(r=>r.json()).then(j=>{
   if(!base&&j.apiBase) base=j.apiBase;
 }).catch(()=>{});
+function setBar(p){$("bar").style.width=p+"%";$("pct").textContent=p+"%";}
 $("go").onclick=async()=>{
   const env={};
   for(const k of ["MODE","DOMAIN","PANEL_PORT","SUB_PORT","NODE_PORT","NODE_MODE","BASE_PATH","SUB_PATH","PANEL_USER","PANEL_PASS","WARP_MODE","ROUTING_MODE","XUI_SOURCE","REALITY_DEST","CF_API_TOKEN","ACCESS_EMAIL"]){
@@ -80,7 +87,7 @@ $("go").onclick=async()=>{
   const subs=$("subs").value.split(",").map(s=>s.trim());
   if(subs[0])env.PANEL_SUB=subs[0]; if(subs[1])env.SUB_SUB=subs[1]; if(subs[2])env.NODE_SUB=subs[2];
   if($("RECONFIGURE").checked)env.RECONFIGURE="1";
-  $("prog").textContent="提交中…";$("bar").style.width="5%";
+  $("progress").style.display="block";setBar(5);$("prog").textContent="提交中…";
   const r=await fetch(base+"/api/deploy",{method:"POST",
     headers:{"Content-Type":"application/json"},
     body:JSON.stringify({ssh:{host:$("ssh_host").value,port:$("ssh_port").value,
@@ -91,17 +98,17 @@ $("go").onclick=async()=>{
     $("prog").textContent="部署中…";
     while(true){const{done,value}=await reader.read();if(done)break;
       lines+=new TextDecoder().decode(value).split("\n").length;
-      $("bar").style.width=Math.min(95,5+lines)+"%";}
-    $("bar").style.width="100%";$("prog").textContent="完成，详情看后台日志";
+      setBar(Math.min(95,5+lines));}
+    setBar(100);$("prog").textContent="完成，详情看后台日志";
     return;
   }
   const j=await r.json();
-  if(!r.ok){$("prog").textContent="错误: "+(j.error||r.status);$("bar").style.width="0";return;}
+  if(!r.ok){$("prog").textContent="错误: "+(j.error||r.status);setBar(0);return;}
   $("prog").textContent="部署中…";
   const timer=setInterval(async()=>{
     try{
       const st=await (await fetch(base+"/api/jobs/"+j.jobId+"/status?t="+j.jobToken)).json();
-      $("bar").style.width=(st.status==="running"?Math.min(95,5+st.lines):100)+"%";
+      setBar(st.status==="running"?Math.min(95,5+st.lines):100);
       if(st.status!=="running"){
         clearInterval(timer);
         $("prog").textContent=st.status==="done"?"部署完成，详情看后台日志":"部署失败，详情看后台日志";
