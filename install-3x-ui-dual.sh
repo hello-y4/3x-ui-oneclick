@@ -39,7 +39,7 @@
 #   XUI_SOURCE      安装包来源 mirror(本地仓库) | official(官方)，默认 mirror
 #                   mirror 拉不到自动回退官方
 #   XUI_MIRROR      本地仓库，默认 hello-y4/3x-ui-oneclick
-#   TUNNEL_TOKEN    仅 Tunnel 版，Cloudflare Tunnel token（可跳过）
+#   TUNNEL_TOKEN    仅 Tunnel 版预设 token（不交互询问，全自动时 API 自动取）
 #   CF_API_TOKEN    Cloudflare API token（可跳过）。权限：Zone Read + DNS Edit；
 #                   Tunnel 版再给 Account 级 Cloudflare Tunnel Edit +
 #                   Access: Apps and Policies Edit，即可全自动建 Tunnel/路由/Access
@@ -56,7 +56,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.26.5"
+SCRIPT_VERSION="2.26.6"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -662,11 +662,8 @@ if [[ -z "${XUI_VERSION:-}" ]]; then
   fi
 fi
 [[ "$IP_MODE" == 1 ]] || prompt ACME_EMAIL "acme.sh 邮箱" "admin@$DOMAIN"
-if [[ "$MODE" == tunnel ]]; then
-  prompt_secret TUNNEL_TOKEN "Cloudflare Tunnel token"
-else
-  TUNNEL_TOKEN=""
-fi
+# Tunnel token 不交互询问：全自动时 API 自动取，或用环境变量 TUNNEL_TOKEN 预设
+TUNNEL_TOKEN="${TUNNEL_TOKEN:-}"
 if [[ "$IP_MODE" == 0 ]]; then
   if [[ "$MODE" == tunnel ]]; then
     prompt_secret CF_API_TOKEN "Cloudflare API token（Zone Read + DNS Edit + Tunnel Edit + Access Apps/Policies Edit）"
