@@ -57,7 +57,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.25.4"
+SCRIPT_VERSION="2.25.5"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -1337,13 +1337,19 @@ api_login() {
   fi
   [[ "$(jq -r '.success // empty' <<<"$resp" 2>/dev/null)" == true ]] \
     || die "面板 API 登录失败 HTTP $code: $(jq -r '.msg // .' <<<"$resp" 2>/dev/null || echo "$resp")"
-  if [[ -z "$CSRF_TOKEN" ]]; then
-    for path in "/panel/csrf-token" "/csrf-token"; do
-      resp="$(curl -skS -b "$COOKIE_JAR" "$PANEL_BASE$path" 2>/dev/null || true)"
-      CSRF_TOKEN="$(jq -r '.obj // .token // empty' <<<"$resp" 2>/dev/null || true)"
-      [[ -n "$CSRF_TOKEN" ]] && break
-    done
+  # 登录后 CSRF 可能轮换，强制刷新
+  local _new_token=""
+  for path in "/panel/csrf-token" "/csrf-token"; do
+    resp="$(curl -skS -b "$COOKIE_JAR" -c "$COOKIE_JAR" "$PANEL_BASE$path" 2>/dev/null || true)"
+    _new_token="$(jq -r '.obj // .token // empty' <<<"$resp" 2>/dev/null || true)"
+    [[ -n "$_new_token" ]] && break
+  done
+  if [[ -z "$_new_token" ]]; then
+    page="$(curl -skS -b "$COOKIE_JAR" -c "$COOKIE_JAR" "$PANEL_BASE/panel/" 2>/dev/null || true)"
+    _new_token="$(grep -oiE 'csrf[-_]?token"[^>]*content="[^"]+"' <<<"$page" \
+      | head -1 | grep -oE 'content="[^"]+"' | cut -d'"' -f2 || true)"
   fi
+  [[ -n "$_new_token" ]] && CSRF_TOKEN="$_new_token"
   [[ -n "$CSRF_TOKEN" ]] || warn "未取到 CSRF token，写操作可能被拒（旧版本可忽略）"
 }
 # api_post <输出文件> <JSON文件或-> <路径1> [路径2...]：依次尝试，成功即停
@@ -1361,6 +1367,13 @@ api_post() {
     fi
     if [[ "$(jq -r '.success // false' <<<"$resp" 2>/dev/null)" == true ]]; then
       printf '%s' "$resp" >"$out"; return 0
+    fi
+    if [[ "$data" == "-" ]]; then
+      resp="$(curl -skS -b "$COOKIE_JAR" -H "X-CSRF-Token: $CSRF_TOKEN" \
+        "$PANEL_BASE$path" || true)"
+      if [[ "$(jq -r '.success // false' <<<"$resp" 2>/dev/null)" == true ]]; then
+        printf '%s' "$resp" >"$out"; return 0
+      fi
     fi
     printf '%s' "$resp" >"$out"
   done
