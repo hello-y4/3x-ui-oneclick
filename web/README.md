@@ -24,3 +24,16 @@ ADMIN_TOKEN=换成你的长随机串 npm start
 - 后端 `server.js` 放 VPS，Cloudflare Tunnel 暴露为后端域名并加 Access。
 - 打开 Pages 前端，API 地址填后端域名，填 ADMIN_TOKEN 使用。
 - 后端已开 CORS，接口仍校验 ADMIN_TOKEN。
+
+## Worker 版（前后端都在 CF）
+
+`worker/` 用 edgeport（Workers 原生 SSH 库）在 Worker 里直接 SSH 部署，前端静态资源同 Worker 托管：
+
+```bash
+cd web/worker
+npm install
+npx wrangler secret put ADMIN_TOKEN
+npx wrangler deploy
+```
+
+建议给 Worker 域名再加 Cloudflare Access。注意 Workers 免费版 CPU 时间有限，部署日志量大时可能被限，失败可改用 VPS 后端版。

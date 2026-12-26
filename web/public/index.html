@@ -67,6 +67,14 @@ $("go").onclick=async()=>{
     headers:{"Content-Type":"application/json","x-admin-token":$("admin").value},
     body:JSON.stringify({ssh:{host:$("ssh_host").value,port:$("ssh_port").value,
       username:$("ssh_user").value,password:$("ssh_pass").value,privateKey:$("ssh_key").value},env})});
+  if((r.headers.get("content-type")||"").includes("text/plain")){
+    // Worker 版：直接流式日志
+    const reader=r.body.getReader(),dec=new TextDecoder();$("log").textContent="";
+    while(true){const{done,value}=await reader.read();if(done)break;
+      $("log").textContent+=dec.decode(value,{stream:true});
+      $("log").scrollTop=$("log").scrollHeight;}
+    return;
+  }
   const j=await r.json();
   if(!r.ok){$("log").textContent="错误: "+(j.error||r.status);return;}
   const resp=await fetch(base+"/api/jobs/"+j.jobId+"/log",{headers:{"x-admin-token":$("admin").value}});
