@@ -73,7 +73,7 @@ $("login_btn").onclick=async()=>{
 $("login_pass").onkeydown=e=>{if(e.key==="Enter")$("login_btn").click();};
 (async()=>{
   const st=await (await fetch("/api/status")).json().catch(()=>({}));
-  if(st.setup){
+  if(st.setup){localStorage.removeItem("login_token");token="";
     document.querySelector("#login p").textContent="首次使用：设置后台密码（至少 8 位）";
     $("login_btn").textContent="设置密码并进入";
     $("login_btn").onclick=async()=>{
@@ -86,7 +86,6 @@ $("login_pass").onkeydown=e=>{if(e.key==="Enter")$("login_btn").click();};
     };
     return;
   }
-  if(!st.auth){enter();return;}
   if(token) tryLogin(token);
 })();
 $("save").onclick=async()=>{
