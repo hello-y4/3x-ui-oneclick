@@ -31,7 +31,8 @@ Restart=always
 WantedBy=multi-user.target
 EOF
 systemctl daemon-reload
-systemctl enable --now 3x-ui-web
+systemctl enable 3x-ui-web
+systemctl restart 3x-ui-web
 sleep 1
 systemctl --no-pager -n 5 status 3x-ui-web || true
 echo
