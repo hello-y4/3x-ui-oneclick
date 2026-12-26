@@ -1,0 +1,1343 @@
+#!/usr/bin/env bash
+# =============================================================================
+# 3x-ui 一键搭建脚本（双菜单版）
+#
+#   模式 1 纯 3x-ui 版：面板/订阅公网直连（有证书走 HTTPS），不开 Tunnel
+#     面板 https://<面板前缀>.<域名>:<面板端口>/<随机路径>/
+#     订阅 https://<订阅前缀>.<域名>:<订阅端口>/sub/<subId>
+#   模式 2 3x-ui+Tunnel 版：面板/订阅只听 127.0.0.1，经 Cloudflare Tunnel 暴露
+#     面板 https://<面板前缀>.<域名>/<随机路径>/（加 Access），订阅不加 Access
+#   两版节点相同：<节点前缀>.<域名> 灰云直连，节点端口 TCP=XHTTP+REALITY、UDP=Hy2
+#
+# 出口与路由（两版相同）：
+#   出口默认 warp-masque：调面板 regMasque 接口注册 WARP 设备，生成
+#   warp-masque 出站；完整路由 10 条：API 放行 -> 国内 DNS/HTTPDNS 拦截 ->
+#   私有 IP/广告/BT 拦截 -> CN 域名/IP 直连 -> STUN/TURN 走 warp-masque ->
+#   TCP+UDP 兜底走 warp-masque。出口选直连时兜底改 direct。
+#   Clash 订阅分流写入 subClashRules（用户现用 Mihomo 配置原文）。
+#
+# 用法：
+#   sudo bash install-3x-ui-dual.sh            # 先选菜单，再交互输入
+#   sudo bash install-3x-ui-dual.sh --dry-run  # 只打印计划
+#   bash install-3x-ui-dual.sh --self-test     # 本地自检（需 jq）
+# 无人值守示例：
+#   MODE=tunnel DOMAIN=example.com TUNNEL_TOKEN=xxx CF_API_TOKEN=xxx \
+#   CF_ZONE_ID=xxx ASSUME_YES=1 sudo -E bash install-3x-ui-dual.sh
+#
+# 环境变量：
+#   MODE            pure | tunnel（不填则菜单选择）
+#   DOMAIN          根域名（必填）
+#   PANEL_SUB/SUB_SUB/NODE_SUB  面板/订阅/节点子域名前缀（必填，无默认值）
+#   PORT_MODE       auto | custom | mix，默认 mix（逐个端口回车随机/填数自定义）
+#   PANEL_PORT/SUB_PORT/NODE_PORT  自定义端口（custom 时必填，无默认值）
+#   NODE_MODE       both | xhttp | hy2 | none，默认 both
+#   WARP_MODE       出口 warp-masque | direct（直连），默认 warp-masque
+#   UDP443_MODE     warp | block，默认 warp（国外 QUIC 经 WARP；block 则拦截）
+#   REALITY_DEST    默认 aws.amazon.com:443，只填域名自动补 :443
+#   REALITY_SNI     默认跟随 REALITY_DEST 的域名，可单独自定义
+#   ROUTING_MODE    full | none，默认 full
+#   XUI_VERSION     默认 latest，可填 v3.13.0（warp-masque 需 >= v3.10.0）
+#   TUNNEL_TOKEN    仅 Tunnel 版，Cloudflare Tunnel token（可跳过）
+#   CF_API_TOKEN    Cloudflare API token（可跳过）。权限：Zone Read + DNS Edit；
+#                   Tunnel 版再给 Account 级 Cloudflare Tunnel Edit +
+#                   Access: Apps and Policies Edit，即可全自动建 Tunnel/路由/Access
+#   CF_ZONE_ID      给了 CF_API_TOKEN 时必填
+#   CF_ACCOUNT_ID   Tunnel 版全自动时填（Account ID）
+#   ACCESS_EMAIL    Access 策略 UI 允许的邮箱（全自动时填）
+#   TUNNEL_NAME     Tunnel 名称，默认 3x-ui-<域名>
+#   OPEN_ALL_PORTS  默认 1 开放本机全部端口，设 0 跳过
+#   DO_UPGRADE=1 才做 apt upgrade（默认只 update+装依赖）
+#   ACME_EMAIL/PUBLIC_IP/RECONFIGURE/REPLACE_TUNNEL/ASSUME_YES
+#
+# 仍需手动：云安全组放行（纯版还要放行面板/订阅端口）；Tunnel 版在后台
+# 建 Tunnel、加两条路由、给面板域名建 Access。汇总写到
+# /root/3x-ui-dual-summary.txt（权限 600，含全部凭据）。
+# =============================================================================
+set -Eeuo pipefail
+
+SCRIPT_VERSION="2.8.1"
+DRY_RUN=0
+SELF_TEST=0
+for arg in "$@"; do
+  case "$arg" in
+    --dry-run) DRY_RUN=1 ;;
+    --self-test) SELF_TEST=1 ;;
+    -h|--help) sed -n '2,50p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "未知参数: $arg（--help 查看用法）" >&2; exit 2 ;;
+  esac
+done
+
+log()  { printf '\033[1;32m[+]\033[0m %s\n' "$*"; }
+warn() { printf '\033[1;33m[!]\033[0m %s\n' "$*" >&2; }
+die()  { printf '\033[1;31m[x]\033[0m %s\n' "$*" >&2; exit 1; }
+
+rand_alnum() { # $1=长度
+  LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c "$1"
+}
+rand_hex() { # $1=字节数
+  od -An -N"$1" -tx1 /dev/urandom | tr -d ' \n'
+}
+
+# ---------- 入站 JSON 生成（self-test 与正式运行共用） ----------
+# 依赖全局变量，调用前赋值。
+build_xhttp_payload() {
+  jq -n \
+    --arg remark "xhttp-reality" \
+    --arg uuid "$CLIENT_UUID" --arg subId "$SUB_ID" \
+    --arg dest "$NODE_HOST" --arg target "$REALITY_DEST" --arg sni "$REALITY_SNI" \
+    --arg priv "$REALITY_PRIVATE_KEY" --arg pub "$REALITY_PUBLIC_KEY" \
+    --arg sid "$REALITY_SHORT_ID" --arg path "/$XHTTP_PATH" \
+    --argjson nodePort "${NODE_PORT:-443}" '
+  {
+    remark: $remark, enable: true, listen: "", port: $nodePort, protocol: "vless",
+    expiryTime: 0, total: 0, trafficReset: "never",
+    settings: ({
+      clients: [{id: $uuid, flow: "", email: "user1-xhttp", limitIp: 0, totalGB: 0,
+                 expiryTime: 0, enable: true, tgId: 0, subId: $subId,
+                 comment: "", reset: 0}],
+      decryption: "none", fallbacks: []
+    } | tojson),
+    streamSettings: ({
+      network: "xhttp", security: "reality",
+      externalProxy: [{forceTls: "same", dest: $dest, port: $nodePort, remark: "",
+                       sni: "", alpn: [], fingerprint: ""}],
+      realitySettings: {
+        show: false, xver: 0, dest: $target, target: $target,
+        serverNames: [$sni], privateKey: $priv, shortIds: [$sid],
+        settings: {publicKey: $pub, fingerprint: "chrome", serverName: "",
+                   spiderX: "/"}
+      },
+      xhttpSettings: {path: $path, host: "", mode: "auto"}
+    } | tojson),
+    sniffing: ({enabled: true, destOverride: ["http", "tls", "quic", "fakedns"],
+                metadataOnly: false, routeOnly: false} | tojson)
+  }'
+}
+
+build_hy2_payload() {
+  jq -n \
+    --arg remark "hy2" \
+    --arg auth "$HY2_AUTH" --arg subId "$SUB_ID" --arg dest "$NODE_HOST" \
+    --arg obfs "$HY2_OBFS_PASSWORD" --argjson nodePort "${NODE_PORT:-443}" '
+  {
+    remark: $remark, enable: true, listen: "", port: $nodePort, protocol: "hysteria",
+    expiryTime: 0, total: 0, trafficReset: "never",
+    settings: ({
+      version: 2,
+      clients: [{auth: $auth, email: "user1-hy2", limitIp: 0, totalGB: 0,
+                 expiryTime: 0, enable: true, tgId: 0, subId: $subId,
+                 comment: "", reset: 0}]
+    } | tojson),
+    streamSettings: ({
+      network: "hysteria", security: "tls",
+      externalProxy: [{forceTls: "same", dest: $dest, port: $nodePort, remark: "",
+                       sni: "", alpn: [], fingerprint: ""}],
+      hysteriaSettings: {version: 2, auth: "", udpIdleTimeout: 60},
+      tlsSettings: {
+        serverName: $dest, alpn: ["h3"], fingerprint: "chrome",
+        allowInsecure: false,
+        certificates: [{certificateFile: "/etc/ssl/node/fullchain.pem",
+                        keyFile: "/etc/ssl/node/key.pem",
+                        oneTimeLoading: false, usage: "encipherment",
+                        buildChain: false}]
+      },
+      finalmask: {udp: [{type: "salamander", settings: {password: $obfs}}]}
+    } | tojson),
+    sniffing: ({enabled: true, destOverride: ["http", "tls", "quic", "fakedns"],
+                metadataOnly: false, routeOnly: false} | tojson)
+  }'
+}
+
+build_routing_rules() { # $1=出口标签 warp-masque|direct
+  jq -n --arg exit "$1" --arg udp443 "${UDP443_MODE:-warp}" '
+  [
+    {type: "field", inboundTag: ["api"], outboundTag: "api"},
+    {type: "field", ip: ["geoip:cn"], port: "53,853", network: "tcp,udp",
+     outboundTag: "blocked"},
+    {type: "field", domain: ["geosite:category-httpdns-cn"],
+     outboundTag: "blocked"},
+    {type: "field", ip: ["geoip:private"], outboundTag: "blocked"},
+    {type: "field", domain: ["geosite:category-ads-all"],
+     outboundTag: "blocked"},
+    {type: "field", protocol: ["bittorrent"], outboundTag: "blocked"},
+    {type: "field", domain: ["geosite:cn", "regexp:.*\\.cn$"],
+     outboundTag: "direct"},
+    {type: "field", ip: ["geoip:cn"], outboundTag: "direct"},
+    {type: "field", network: "udp", port: "3478,5349,19302-19309",
+     outboundTag: $exit}
+  ]
+  + (if $udp443 == "block"
+     then [{type: "field", network: "udp", port: "443", outboundTag: "blocked"}]
+     else [] end)
+  + [{type: "field", network: "tcp,udp", outboundTag: $exit}]'
+}
+
+# Clash 订阅分流（写入 subClashRules，面板合并进生成的 Clash 配置；
+# 内容为用户现用 Mihomo 配置，策略组用 include-all 自动纳入订阅节点）
+build_clash_rules_yaml() {
+  cat <<'YAML'
+# ============================================================
+# 3X-UI / Mihomo 规则配置修复版
+# 用途：作为 3X-UI Clash 订阅输出的基础配置/覆写配置
+# 注意：本文件不包含 proxies / proxy-providers，节点由 3X-UI 订阅注入
+# 建议：使用 Mihomo / Clash.Meta 内核；旧版 Clash 不保证兼容
+# ============================================================
+
+# -------------------- 基础设置 --------------------
+mixed-port: 7890
+allow-lan: false
+bind-address: 127.0.0.1
+mode: rule
+log-level: warning
+ipv6: false                         # 禁用 IPv6 DNS AAAA 返回
+tcp-concurrent: true
+unified-delay: true
+keep-alive-idle: 600
+keep-alive-interval: 30
+
+# Geo 数据库
+geodata-mode: true
+geox-url:
+  geoip: "https://cdn.jsdelivr.net/gh/Loyalsoldier/v2ray-rules-dat@release/geoip.dat"
+  geosite: "https://cdn.jsdelivr.net/gh/Loyalsoldier/v2ray-rules-dat@release/geosite.dat"
+geo-auto-update: true
+geo-update-interval: 24
+
+# -------------------- TUN（默认关闭，由客户端管理） --------------------
+tun:
+  enable: false
+  stack: mixed
+  dns-hijack:
+    - "any:53"
+    - "tcp://any:53"
+  auto-route: true
+  auto-detect-interface: true
+  strict-route: true
+
+# -------------------- 流量嗅探 --------------------
+sniffer:
+  enable: true
+  force-dns-mapping: true
+  parse-pure-ip: true
+  override-destination: true
+  sniff:
+    HTTP:
+      ports:
+        - 80
+        - 8080-8880
+      override-destination: true
+    TLS:
+      ports:
+        - 443
+        - 8443
+    QUIC:
+      ports:
+        - 443
+        - 8443
+  skip-domain:
+    - "Mijia Cloud"
+    - "+.push.apple.com"
+
+# -------------------- 配置持久化 --------------------
+profile:
+  store-selected: true
+  store-fake-ip: true
+
+# -------------------- DNS 分流 --------------------
+dns:
+  enable: true
+  listen: 127.0.0.1:1053
+  ipv6: false
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  fake-ip-filter-mode: blacklist
+
+  # 仅排除确实需要真实地址/本地解析的域名，避免大范围排除影响 Fake-IP
+  fake-ip-filter:
+    - "+.lan"
+    - "+.local"
+    - localhost
+    - "+.localhost"
+    - "geosite:private"
+    - "time.*.com"
+    - "ntp.*.com"
+    - "*.pool.ntp.org"
+    - captive.apple.com
+    - www.msftconnecttest.com
+    - dns.msftncsi.com
+    - "+.xmwav.net"
+
+  # DNS 引导解析：必须使用 IP，避免 DoH 域名自身出现解析循环
+  default-nameserver:
+    - 223.5.5.5
+    - 119.29.29.29
+
+  # 默认及国内域名 DNS
+  nameserver:
+    - "https://dns.alidns.com/dns-query"
+    - "https://doh.pub/dns-query"
+
+  # 代理节点服务器域名解析，使用国内 DNS，避免节点域名解析依赖代理本身
+  proxy-server-nameserver:
+    - "https://dns.alidns.com/dns-query"
+    - "https://doh.pub/dns-query"
+
+  # 域名级 DNS 策略：优先级高于 nameserver / fallback
+  nameserver-policy:
+    "geosite:private":
+      - system
+    "geosite:cn":
+      - "https://dns.alidns.com/dns-query"
+      - "https://doh.pub/dns-query"
+    "geosite:geolocation-!cn":
+      - "https://1.1.1.1/dns-query#🚀 节点选择"
+      - "https://8.8.8.8/dns-query#🚀 节点选择"
+
+  # 国内 DNS 结果异常时的备用解析；海外域名已由上面的 policy 指定代理 DNS
+  fallback:
+    - "https://1.1.1.1/dns-query#🚀 节点选择"
+    - "https://8.8.8.8/dns-query#🚀 节点选择"
+  fallback-filter:
+    geoip: true
+    geoip-code: CN
+    ipcidr:
+      - 0.0.0.0/32
+      - 127.0.0.1/32
+      - 100.64.0.0/10
+      - 240.0.0.0/4
+
+# -------------------- 代理策略组 --------------------
+proxy-groups:
+  # 主选择组：自动、故障转移、手动三种方式
+  - name: "🚀 节点选择"
+    type: select
+    proxies:
+      - "♻️ 自动选择"
+      - "⚡ 故障转移"
+      - "🎯 手动选择"
+
+  # 自动测速：只纳入实际节点，排除策略组及订阅信息节点
+  - name: "♻️ 自动选择"
+    type: url-test
+    include-all: true
+    exclude-filter: '(?i)^(?:🚀|♻️|⚡|🎯|🐟)|.*(?:direct|套餐|剩余|流量|过期|官网|重置).*'
+    url: "https://www.gstatic.com/generate_204"
+    interval: 600
+    tolerance: 80
+    lazy: true
+
+  # 故障转移：按节点顺序选择可用节点
+  - name: "⚡ 故障转移"
+    type: fallback
+    include-all: true
+    exclude-filter: '(?i)^(?:🚀|♻️|⚡|🎯|🐟)|.*(?:direct|套餐|剩余|流量|过期|官网|重置).*'
+    url: "https://www.gstatic.com/generate_204"
+    interval: 600
+    lazy: true
+
+  # 手动选择：便于排查单个节点问题
+  - name: "🎯 手动选择"
+    type: select
+    include-all: true
+    exclude-filter: '(?i)^(?:🚀|♻️|⚡|🎯|🐟)|.*(?:direct|套餐|剩余|流量|过期|官网|重置).*'
+
+  # 最终兜底：默认代理，也允许用户手动直连
+  - name: "🐟 漏网之鱼"
+    type: select
+    proxies:
+      - "🚀 节点选择"
+      - DIRECT
+
+# -------------------- 分流规则（自上而下匹配） --------------------
+rules:
+  # 私有网络优先直连
+  - GEOSITE,private,DIRECT
+  - GEOIP,private,DIRECT,no-resolve
+  - IP-CIDR6,::1/128,DIRECT,no-resolve
+  - IP-CIDR6,fc00::/7,DIRECT,no-resolve
+  - IP-CIDR6,fe80::/10,DIRECT,no-resolve
+  
+  # WebRTC 常见 STUN/TURN 端口拦截；不能单独保证所有 WebRTC 变体均被阻断
+  - AND,((NETWORK,UDP),(DST-PORT,3478)),REJECT
+  - AND,((NETWORK,UDP),(DST-PORT,5349)),REJECT
+  - AND,((NETWORK,UDP),(DST-PORT,19302-19309)),REJECT
+  - AND,((NETWORK,TCP),(DST-PORT,3478)),REJECT
+  - AND,((NETWORK,TCP),(DST-PORT,5349)),REJECT
+
+  # 指定域名直连
+  - DOMAIN-SUFFIX,xmwav.net,DIRECT
+  - DOMAIN-SUFFIX,apple.com,DIRECT
+  - DOMAIN-SUFFIX,microsoft.com,DIRECT
+  - DOMAIN-SUFFIX,dnshe.com,DIRECT
+  
+  # 避免被国内规则集误判直连
+  - DOMAIN-SUFFIX,browserleaks.com,🚀 节点选择
+  
+
+  # 国内域名 / 国内 IP 直连
+  - GEOSITE,private,DIRECT
+  - GEOSITE,cn,DIRECT
+  - GEOSITE,geolocation-cn,DIRECT
+  - GEOSITE,category-ai-cn,DIRECT
+  - GEOSITE,category-bank-cn,DIRECT
+  - GEOIP,cn,DIRECT,no-resolve
+  
+  #阻断 UDP|端口443 
+  - AND,((NETWORK,UDP),(DST-PORT,443)),REJECT
+
+  # 国外 AI、常见受限站点及非中国区域走代理
+  - GEOSITE,category-ai-!cn,🚀 节点选择
+  - GEOSITE,gfw,🚀 节点选择
+  - GEOSITE,geolocation-!cn,🚀 节点选择
+  
+  # 未命中规则的流量进入兜底组
+  - MATCH,🐟 漏网之鱼
+YAML
+}
+
+# 由 regMasque 返回 JSON 生成 warp-masque 出站（$1=注册结果文件）
+build_warp_outbound() {
+  jq '
+    (.obj // .) as $r
+    | ($r.endpoint // "162.159.198.2:443") as $ep
+    | (if ($ep | startswith("[")) then
+         {host: ($ep | capture("^\\[(?<h>[^]]+)\\](:(?<p>[0-9]+))?$").h),
+          port: (($ep | capture("^\\[[^]]+\\](:(?<p>[0-9]+))?$").p // "443") | tonumber)}
+       elif ($ep | test(":[0-9]+$")) then
+         {host: ($ep | sub(":[0-9]+$"; "")), port: ($ep | capture(":(?<p>[0-9]+)$").p | tonumber)}
+       else {host: $ep, port: 443} end) as $addr
+    | {
+        tag: "warp-masque", protocol: "masque",
+        settings: {address: $addr.host, port: $addr.port,
+                   remoteDNS: ["1.1.1.1", "2606:4700:4700::1111"]},
+        streamSettings: {
+          network: "masque", method: "masque", security: "tls",
+          masqueSettings: {warp: {
+            privateKey: ($r.privateKey // $r.private_key),
+            publicKey: ($r.publicKey // $r.public_key),
+            address: [($r.address // $r.addresses // [])[]
+              | if contains("/") then .
+                elif contains(":") then . + "/128" else . + "/32" end]
+          }},
+          tlsSettings: {serverName: "consumer-masque.cloudflareclient.com",
+                        alpn: ["h3"], fingerprint: "chrome"}
+        }
+      }' "$1"
+}
+
+if [[ "$SELF_TEST" == 1 ]]; then
+  command -v jq >/dev/null || die "self-test 需要 jq"
+  CLIENT_UUID="00000000-0000-4000-8000-000000000000" SUB_ID="testsubid1234567"
+  NODE_HOST="node.example.com" REALITY_DEST="aws.amazon.com:443"
+  REALITY_SNI="aws.amazon.com" REALITY_PRIVATE_KEY="priv" REALITY_PUBLIC_KEY="pub"
+  REALITY_SHORT_ID="abcd1234" XHTTP_PATH="testpath"
+  HY2_AUTH="testauth" HY2_OBFS_PASSWORD="testobfs" NODE_PORT=443
+  build_xhttp_payload | jq -e '.settings | fromjson | .clients[0].id' >/dev/null
+  build_xhttp_payload | jq -e '.streamSettings | fromjson |
+    .realitySettings.target == "aws.amazon.com:443"' >/dev/null
+  build_hy2_payload | jq -e '.streamSettings | fromjson |
+    .finalmask.udp[0].type == "salamander"' >/dev/null
+  build_routing_rules warp-masque \
+    | jq -e 'length == 10 and .[9].outboundTag == "warp-masque"' >/dev/null
+  build_routing_rules direct | grep -qv 'warp-masque'
+  build_routing_rules direct \
+    | jq -e '.[8].outboundTag == "direct" and .[9].outboundTag == "direct"' >/dev/null
+  build_clash_rules_yaml | grep -q 'MATCH,🐟 漏网之鱼'
+  build_clash_rules_yaml | grep -q '🚀 节点选择'
+  _warp_tmp="$(mktemp)"
+  echo '{"obj":{"privateKey":"priv","publicKey":"pub","address":["172.16.0.2","2606:4700:110::2"],"endpoint":"162.159.198.2:443"}}' >"$_warp_tmp"
+  build_warp_outbound "$_warp_tmp" | jq -e '.tag == "warp-masque"
+    and .settings.address == "162.159.198.2"
+    and .streamSettings.masqueSettings.warp.address[0] == "172.16.0.2/32"' >/dev/null
+  rm -f "$_warp_tmp"
+  bash -n "$0"
+  log "self-test 通过：入站 JSON、完整路由、Clash 分流、warp-masque 出站、语法均正常"
+  exit 0
+fi
+
+# ---------- 收集输入 ----------
+prompt() { # $1=变量名 $2=提示 $3=默认值
+  local var="$1" text="$2" def="${3:-}" val=""
+  if [[ -n "${!var:-}" ]]; then return; fi
+  if [[ -t 0 ]]; then
+    read -r -p "$text${def:+ [$def]}: " val || true
+  fi
+  printf -v "$var" '%s' "${val:-$def}"
+}
+prompt_secret() { # $1=变量名 $2=提示
+  local var="$1" text="$2" val=""
+  if [[ -n "${!var:-}" ]]; then return; fi
+  if [[ -t 0 ]]; then
+    read -r -s -p "$text（直接回车跳过）: " val || true
+    echo
+  fi
+  printf -v "$var" '%s' "$val"
+}
+
+if [[ -z "${MODE:-}" ]]; then
+  if [[ -t 0 ]]; then
+    echo "请选择搭建模式："
+    echo "  1) 纯 3x-ui 版（面板/订阅公网直连）"
+    echo "  2) 3x-ui + Tunnel 版（面板/订阅走 Cloudflare Tunnel）"
+    read -r -p "输入 1 或 2 [2]: " _mode_ans || true
+    case "${_mode_ans:-2}" in
+      1) MODE="pure" ;;
+      2) MODE="tunnel" ;;
+      *) die "模式只能选 1 或 2" ;;
+    esac
+  else
+    MODE="tunnel"
+  fi
+fi
+case "$MODE" in pure|tunnel) ;; *) die "MODE 只能是 pure 或 tunnel" ;; esac
+
+prompt DOMAIN "根域名（如 example.com）" ""
+[[ -n "${DOMAIN:-}" ]] || die "必须提供 DOMAIN（交互输入或环境变量）"
+DOMAIN="${DOMAIN#https://}"; DOMAIN="${DOMAIN#http://}"; DOMAIN="${DOMAIN%/}"
+[[ "$DOMAIN" =~ ^[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]] || die "域名格式不对: $DOMAIN"
+
+prompt_sub_required() { # $1=变量名 $2=提示（无默认值，必填）
+  local var="$1" text="$2" val=""
+  if [[ -n "${!var:-}" ]]; then return; fi
+  [[ -t 0 ]] || die "必须提供 $var（环境变量或交互输入）"
+  while [[ -z "$val" ]]; do
+    read -r -p "$text（必填）: " val || true
+  done
+  printf -v "$var" '%s' "$val"
+}
+prompt_sub_required PANEL_SUB "面板子域名前缀"
+prompt_sub_required SUB_SUB "订阅子域名前缀"
+prompt_sub_required NODE_SUB "节点子域名前缀"
+[[ "$PANEL_SUB" != "$SUB_SUB" && "$PANEL_SUB" != "$NODE_SUB" \
+   && "$SUB_SUB" != "$NODE_SUB" ]] || die "面板/订阅/节点子域名前缀不能相同"
+if [[ -n "${PANEL_PORT:-}" || -n "${SUB_PORT:-}" || -n "${NODE_PORT:-}" ]]; then
+  PORT_MODE="${PORT_MODE:-custom}"
+fi
+prompt PORT_MODE "端口分配 auto(全随机)/custom(全自定义)/mix(逐个选)" "mix"
+case "$PORT_MODE" in auto|custom|mix) ;; *) die "PORT_MODE 只能是 auto/custom/mix" ;; esac
+rand_free_port() { # $1=tcp|both（both 时 TCP+UDP 都空闲，节点端口用）
+  local cand i
+  for i in $(seq 1 50); do
+    cand=$(( (RANDOM % 40000) + 20000 ))
+    [[ "$cand" == "${PANEL_PORT:-}" || "$cand" == "${SUB_PORT:-}" \
+       || "$cand" == "${NODE_PORT:-}" ]] && continue
+    if (exec 3<>"/dev/tcp/127.0.0.1/$cand") 2>/dev/null; then
+      exec 3>&- 3<&-; continue
+    fi
+    if [[ "${1:-tcp}" == both ]] && command -v python3 >/dev/null; then
+      python3 -c 'import socket,sys; s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM); s.bind(("0.0.0.0",int(sys.argv[1])))' "$cand" 2>/dev/null || continue
+    fi
+    echo "$cand"; return 0
+  done
+  die "找不到空闲端口，请改用 custom 手动指定"
+}
+if [[ "$PORT_MODE" == auto ]]; then
+  PANEL_PORT="$(rand_free_port tcp)"
+  SUB_PORT="$(rand_free_port tcp)"
+  NODE_PORT="$(rand_free_port both)"
+elif [[ "$PORT_MODE" == mix ]]; then
+  prompt_port_mix() { # $1=变量名 $2=提示 $3=tcp|both
+    local var="$1" text="$2" proto="$3" val=""
+    if [[ -n "${!var:-}" ]]; then return; fi
+    if [[ -t 0 ]]; then
+      read -r -p "$text（直接回车随机分配，或输入自定义端口）: " val || true
+    fi
+    if [[ -n "$val" ]]; then
+      printf -v "$var" '%s' "$val"
+    else
+      printf -v "$var" '%s' "$(rand_free_port "$proto")"
+    fi
+  }
+  prompt_port_mix PANEL_PORT "面板端口" tcp
+  prompt_port_mix SUB_PORT "订阅端口" tcp
+  prompt_port_mix NODE_PORT "节点端口（XHTTP TCP + Hy2 UDP）" both
+else
+  prompt_required() { # $1=变量名 $2=提示（无默认值，必填）
+    local var="$1" text="$2" val=""
+    if [[ -n "${!var:-}" ]]; then return; fi
+    [[ -t 0 ]] || die "custom 模式必须提供 $var（环境变量或交互输入）"
+    while [[ -z "$val" ]]; do
+      read -r -p "$text（必填）: " val || true
+    done
+    printf -v "$var" '%s' "$val"
+  }
+  prompt_required PANEL_PORT "面板端口"
+  prompt_required SUB_PORT "订阅端口"
+  prompt_required NODE_PORT "节点端口（XHTTP TCP + Hy2 UDP）"
+fi
+prompt NODE_MODE "节点模式 both/xhttp/hy2/none" "both"
+prompt REALITY_DEST "REALITY 目标（域名或 域名:端口）" "aws.amazon.com:443"
+[[ "$REALITY_DEST" == *:* ]] || REALITY_DEST="$REALITY_DEST:443"
+prompt REALITY_SNI "REALITY SNI" "${REALITY_DEST%:*}"
+[[ -n "$REALITY_SNI" ]] || REALITY_SNI="${REALITY_DEST%:*}"
+prompt WARP_MODE "出口 warp-masque/直连(direct)" "warp-masque"
+prompt ROUTING_MODE "服务端路由 full/none" "full"
+prompt XUI_VERSION "3x-ui 版本" "latest"
+prompt ACME_EMAIL "acme.sh 邮箱" "admin@$DOMAIN"
+if [[ "$MODE" == tunnel ]]; then
+  prompt_secret TUNNEL_TOKEN "Cloudflare Tunnel token"
+else
+  TUNNEL_TOKEN=""
+fi
+prompt_secret CF_API_TOKEN "Cloudflare API token（Zone Read + DNS Edit）"
+if [[ -n "${CF_API_TOKEN:-}" ]]; then
+  prompt CF_ZONE_ID "Cloudflare Zone ID" ""
+  [[ -n "${CF_ZONE_ID:-}" ]] || die "给了 CF_API_TOKEN 就必须给 CF_ZONE_ID"
+  if [[ "$MODE" == tunnel ]]; then
+    prompt CF_ACCOUNT_ID "Cloudflare Account ID（回车则 Tunnel/Access 手动）" ""
+    if [[ -n "${CF_ACCOUNT_ID:-}" ]]; then
+      prompt ACCESS_EMAIL "Access 允许的邮箱" ""
+      [[ "$ACCESS_EMAIL" == *@* ]] || die "ACCESS_EMAIL 格式不对"
+      prompt TUNNEL_NAME "Tunnel 名称" "3x-ui-$DOMAIN"
+    fi
+  fi
+fi
+
+for _sub in "$PANEL_SUB" "$SUB_SUB" "$NODE_SUB"; do
+  [[ "$_sub" =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$ ]] \
+    || die "子域名前缀不合法: $_sub"
+done
+case "${UDP443_MODE:-warp}" in warp|block) ;; *) die "UDP443_MODE 只能是 warp/block" ;; esac
+[[ "$XUI_VERSION" == latest || "$XUI_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+  || die "XUI_VERSION 格式应为 latest 或 vX.Y.Z"
+PANEL_HOST="$PANEL_SUB.$DOMAIN"
+SUB_HOST="$SUB_SUB.$DOMAIN"
+NODE_HOST="$NODE_SUB.$DOMAIN"
+
+case "$NODE_MODE" in both|xhttp|hy2|none) ;; *) die "NODE_MODE 只能是 both/xhttp/hy2/none" ;; esac
+[[ "$ROUTING_MODE" == base ]] && ROUTING_MODE="full"
+case "$ROUTING_MODE" in full|none) ;; *) die "ROUTING_MODE 只能是 full/none" ;; esac
+case "$WARP_MODE" in
+  warp-masque|masque) WARP_MODE="warp-masque" ;;
+  direct|none|直连) WARP_MODE="direct" ;;
+  *) die "出口只能选 warp-masque 或 direct（直连）" ;;
+esac
+for p in "$PANEL_PORT" "$SUB_PORT"; do
+  [[ "$p" =~ ^[0-9]+$ ]] && (( p >= 1024 && p <= 65535 )) || die "端口不合法: $p"
+done
+[[ "$NODE_PORT" =~ ^[0-9]+$ ]] && (( NODE_PORT >= 1 && NODE_PORT <= 65535 )) \
+  || die "节点端口不合法: $NODE_PORT"
+[[ "$PANEL_PORT" != "$SUB_PORT" && "$PANEL_PORT" != "$NODE_PORT" \
+   && "$SUB_PORT" != "$NODE_PORT" ]] || die "面板/订阅/节点端口不能相同"
+
+NEED_HY2=0; [[ "$NODE_MODE" == both || "$NODE_MODE" == hy2 ]] && NEED_HY2=1
+NEED_XHTTP=0; [[ "$NODE_MODE" == both || "$NODE_MODE" == xhttp ]] && NEED_XHTTP=1
+if [[ "$MODE" == tunnel ]]; then
+  PANEL_URL_PLAN="https://$PANEL_HOST/<随机路径> -> Tunnel -> localhost:$PANEL_PORT（加 Access）"
+  SUB_URL_PLAN="https://$SUB_HOST/sub/<subId> -> Tunnel -> localhost:$SUB_PORT（不加 Access）"
+else
+  PANEL_URL_PLAN="https://$PANEL_HOST:$PANEL_PORT/<随机路径>/（公网直连，证书就绪时 HTTPS）"
+  SUB_URL_PLAN="https://$SUB_HOST:$SUB_PORT/sub/<subId>（公网直连）"
+fi
+cat <<EOF
+
+================ 搭建计划 ================
+模式    $([[ "$MODE" == tunnel ]] && echo "2) 3x-ui + Tunnel 版" || echo "1) 纯 3x-ui 版")
+面板    $PANEL_URL_PLAN
+订阅    $SUB_URL_PLAN
+节点    $NODE_HOST 灰云直连，模式 $NODE_MODE（TCP/UDP $NODE_PORT）
+出口    $([[ "$WARP_MODE" == warp-masque ]] && echo "warp-masque（注册 WARP 设备，兜底/STUN 走 WARP）" || echo "VPS 直连")
+路由    $ROUTING_MODE（完整 10 条 + Clash 订阅分流）
+版本    3x-ui $XUI_VERSION
+Tunnel  $([[ "$MODE" == pure ]] && echo "不装" || ([[ -n "${TUNNEL_TOKEN:-}" || -n "${CF_ACCOUNT_ID:-}" ]] && echo "自动安装 cloudflared 服务" || echo "跳过，稍后手动装"))
+证书    $([[ -n "${CF_API_TOKEN:-}" ]] && echo "acme.sh DNS 验证签通配证书 + 自动建 A 记录" || echo "不自动签发")
+Tunnel自动化 $([[ "$MODE" == tunnel && -n "${CF_ACCOUNT_ID:-}" ]] && echo "建 Tunnel+路由+CNAME+Access（$ACCESS_EMAIL）" || echo "手动")
+防火墙  $([[ "${OPEN_ALL_PORTS:-1}" == 1 ]] && echo "开放本机全部端口（云安全组仍需控制台放行）" || echo "不动")
+==========================================
+EOF
+if [[ "$DRY_RUN" == 1 ]]; then
+  log "dry-run：未改动系统。正式运行去掉 --dry-run 即可。"
+  exit 0
+fi
+if [[ "$NEED_HY2" == 1 && -z "${CF_API_TOKEN:-}" \
+      && ! -f /etc/ssl/node/fullchain.pem ]]; then
+  die "Hy2 需要节点证书：请提供 CF_API_TOKEN+CF_ZONE_ID 自动签发，或预先把证书放到 /etc/ssl/node/fullchain.pem 和 key.pem"
+fi
+
+if [[ "${ASSUME_YES:-0}" != 1 ]]; then
+  [[ -t 0 ]] || die "非交互环境请加 ASSUME_YES=1"
+  read -r -p "确认开始？[y/N] " ans
+  [[ "$ans" =~ ^[Yy]$ ]] || die "已取消"
+fi
+
+# ---------- 预检 ----------
+[[ $EUID -eq 0 ]] || die "请用 root 运行：sudo bash $0"
+command -v apt-get >/dev/null || die "本脚本只支持 Debian/Ubuntu（apt）"
+case "$(uname -m)" in
+  x86_64) XUI_ARCH="amd64" ;;
+  aarch64) XUI_ARCH="arm64" ;;
+  *) die "不支持的架构: $(uname -m)" ;;
+esac
+
+EXISTING=0
+[[ -x /usr/local/x-ui/x-ui ]] && EXISTING=1
+if [[ "$EXISTING" == 1 && "${RECONFIGURE:-0}" != 1 ]]; then
+  die "检测到已有 3x-ui。为防覆盖已停止；确认要重配（先备份数据库、重置面板凭据）请加 RECONFIGURE=1 重跑"
+fi
+
+port_busy() { # $1=tcp|udp $2=端口
+  ss -"${1:0:1}ln" 2>/dev/null | awk '{print $4}' | grep -qE "[:.]$2\$"
+}
+if [[ "$EXISTING" == 0 ]]; then
+  command -v ss >/dev/null || apt-get install -y iproute2 >/dev/null
+  port_busy tcp "$PANEL_PORT" && die "面板端口 $PANEL_PORT 已被占用"
+  port_busy tcp "$SUB_PORT" && die "订阅端口 $SUB_PORT 已被占用"
+  if [[ "$NEED_XHTTP" == 1 ]] && port_busy tcp "$NODE_PORT"; then die "TCP $NODE_PORT 已被占用"; fi
+  if [[ "$NEED_HY2" == 1 ]] && port_busy udp "$NODE_PORT"; then die "UDP $NODE_PORT 已被占用"; fi
+fi
+
+TMPDIR_WORK="$(mktemp -d)"
+chmod 700 "$TMPDIR_WORK"
+trap 'rm -rf "$TMPDIR_WORK"' EXIT
+trap 'warn "脚本在第 $LINENO 行出错，已停止。已完成步骤不会自动回滚，修复后可重跑（已有安装需 RECONFIGURE=1）"' ERR
+
+# ---------- 系统准备 ----------
+log "系统更新并安装依赖"
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -y
+if [[ "${DO_UPGRADE:-0}" == 1 && "${SKIP_UPGRADE:-0}" != 1 ]]; then apt-get upgrade -y -o Dpkg::Options::=--force-confold; fi
+apt-get install -y -o Dpkg::Options::=--force-confold curl wget tar jq python3 ca-certificates iproute2 openssl cron iptables
+systemctl enable --now cron >/dev/null 2>&1 || true
+
+# ---------- 开放本机全部端口 ----------
+if [[ "${OPEN_ALL_PORTS:-1}" == 1 ]]; then
+  log "开放本机全部端口（iptables/ip6tables INPUT+FORWARD ACCEPT，重启自动恢复）"
+  for _ipt in iptables ip6tables; do
+    command -v "$_ipt" >/dev/null || continue
+    for _chain in INPUT FORWARD; do
+      "$_ipt" -C "$_chain" -j ACCEPT 2>/dev/null || "$_ipt" -I "$_chain" 1 -j ACCEPT || true
+    done
+    "$_ipt" -P INPUT ACCEPT 2>/dev/null || true
+    "$_ipt" -P FORWARD ACCEPT 2>/dev/null || true
+    "$_ipt" -P OUTPUT ACCEPT 2>/dev/null || true
+  done
+  if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -qi '^Status: active'; then
+    ufw allow 1:65535/tcp >/dev/null 2>&1 || true
+    ufw allow 1:65535/udp >/dev/null 2>&1 || true
+  fi
+  if command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then
+    firewall-cmd --permanent --add-port=1-65535/tcp >/dev/null 2>&1 || true
+    firewall-cmd --permanent --add-port=1-65535/udp >/dev/null 2>&1 || true
+    firewall-cmd --reload >/dev/null 2>&1 || true
+  fi
+  cat >/etc/systemd/system/open-all-ports.service <<'UNIT'
+[Unit]
+Description=Open all local firewall ports
+After=network-pre.target
+Before=network.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'for ipt in iptables ip6tables; do command -v $ipt >/dev/null || continue; for c in INPUT FORWARD; do $ipt -C $c -j ACCEPT 2>/dev/null || $ipt -I $c 1 -j ACCEPT; done; $ipt -P INPUT ACCEPT; $ipt -P FORWARD ACCEPT; $ipt -P OUTPUT ACCEPT; done'
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  systemctl daemon-reload
+  systemctl enable open-all-ports >/dev/null 2>&1 || true
+  warn "本机端口已全开；云安全组不在机器内，仍需在云控制台放行对应端口"
+fi
+
+# 公网 IP（建 A 记录用）
+if [[ -z "${PUBLIC_IP:-}" ]]; then
+  PUBLIC_IP="$(curl -4 -fsS --max-time 10 https://api.ipify.org || true)"
+  [[ -n "$PUBLIC_IP" ]] || PUBLIC_IP="$(curl -4 -fsS --max-time 10 https://icanhazip.com || true)"
+fi
+if [[ ! "$PUBLIC_IP" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  [[ -z "${CF_API_TOKEN:-}" ]] || die "探测不到公网 IPv4，请用 PUBLIC_IP= 指定"
+  PUBLIC_IP="（未探测）"
+fi
+
+# ---------- Cloudflare DNS：节点灰云 A 记录 ----------
+cf_api() { # $1=方法 $2=路径 $3=JSON 文件（可空）
+  local method="$1" path="$2" data="${3:-}"
+  local cfg="$TMPDIR_WORK/cf-curl.cfg"
+  printf 'header = "Authorization: Bearer %s"\nheader = "Content-Type: application/json"\n' \
+    "$CF_API_TOKEN" >"$cfg"; chmod 600 "$cfg"
+  if [[ -n "$data" ]]; then
+    curl -fsS -K "$cfg" -X "$method" --data @"$data" \
+      "https://api.cloudflare.com/client/v4$path"
+  else
+    curl -fsS -K "$cfg" -X "$method" "https://api.cloudflare.com/client/v4$path"
+  fi
+}
+if [[ -n "${CF_API_TOKEN:-}" ]]; then
+  if [[ "$MODE" == pure ]]; then DNS_HOSTS=("$PANEL_HOST" "$SUB_HOST" "$NODE_HOST")
+  else DNS_HOSTS=("$NODE_HOST"); fi
+  for _h in "${DNS_HOSTS[@]}"; do
+    log "创建/更新 A 记录 $_h -> $PUBLIC_IP（灰云）"
+    existing_id="$(cf_api GET "/zones/$CF_ZONE_ID/dns_records?type=A&name=$_h" \
+      | jq -r '.result[0].id // empty')"
+    jq -n --arg name "$_h" --arg ip "$PUBLIC_IP" \
+      '{type:"A",name:$name,content:$ip,ttl:1,proxied:false}' >"$TMPDIR_WORK/dns.json"
+    if [[ -n "$existing_id" ]]; then
+      cf_api PUT "/zones/$CF_ZONE_ID/dns_records/$existing_id" "$TMPDIR_WORK/dns.json" \
+        | jq -e '.success' >/dev/null
+    else
+      cf_api POST "/zones/$CF_ZONE_ID/dns_records" "$TMPDIR_WORK/dns.json" \
+        | jq -e '.success' >/dev/null
+    fi
+  done
+fi
+
+# ---------- Tunnel 路由 + Access 全自动（需 Account 级权限） ----------
+if [[ "$MODE" == tunnel && -n "${CF_API_TOKEN:-}" && -n "${CF_ACCOUNT_ID:-}" ]]; then
+  log "Cloudflare 全自动：Tunnel $TUNNEL_NAME + 路由 + Access"
+  _cf_ok=1
+  TUNNEL_ID="$(cf_api GET "/accounts/$CF_ACCOUNT_ID/cfd_tunnel?name=$TUNNEL_NAME" 2>/dev/null \
+    | jq -r '[.result[]? | select(.deleted_at == null)][0].id // empty' 2>/dev/null || true)"
+  if [[ -z "$TUNNEL_ID" ]]; then
+    jq -n --arg name "$TUNNEL_NAME" '{name:$name, config_src:"cloudflare"}' \
+      >"$TMPDIR_WORK/tunnel.json"
+    TUNNEL_ID="$(cf_api POST "/accounts/$CF_ACCOUNT_ID/cfd_tunnel" "$TMPDIR_WORK/tunnel.json" 2>/dev/null \
+      | jq -r '.result.id // empty' 2>/dev/null || true)"
+  fi
+  if [[ -z "$TUNNEL_ID" ]]; then
+    warn "Tunnel 创建/查找失败（token 缺 Cloudflare Tunnel Edit 权限？），改为手动"
+    _cf_ok=0
+  fi
+  if [[ "$_cf_ok" == 1 ]]; then
+    if [[ -z "${TUNNEL_TOKEN:-}" ]]; then
+      TUNNEL_TOKEN="$(cf_api GET "/accounts/$CF_ACCOUNT_ID/cfd_tunnel/$TUNNEL_ID/token" 2>/dev/null \
+        | jq -r '.result // empty' 2>/dev/null || true)"
+      [[ -n "$TUNNEL_TOKEN" ]] || warn "取 Tunnel token 失败，cloudflared 需手动注册"
+    fi
+    jq -n --arg ph "$PANEL_HOST" --arg sh "$SUB_HOST" \
+      --argjson pp "$PANEL_PORT" --argjson sp "$SUB_PORT" \
+      '{config:{ingress:[
+         {hostname:$ph, service:("http://localhost:" + ($pp|tostring))},
+         {hostname:$sh, service:("http://localhost:" + ($sp|tostring))},
+         {service:"http_status:404"}]}}' >"$TMPDIR_WORK/ingress.json"
+    cf_api PUT "/accounts/$CF_ACCOUNT_ID/cfd_tunnel/$TUNNEL_ID/configurations" \
+      "$TMPDIR_WORK/ingress.json" 2>/dev/null | jq -e '.success' >/dev/null \
+      && log "Tunnel 路由已写：$PANEL_HOST->$PANEL_PORT，$SUB_HOST->$SUB_PORT" \
+      || warn "Tunnel 路由写入失败，稍后在后台手动加两条 Public Hostname"
+    for _h in "$PANEL_HOST" "$SUB_HOST"; do
+      _eid="$(cf_api GET "/zones/$CF_ZONE_ID/dns_records?name=$_h" 2>/dev/null \
+        | jq -r '.result[0].id // empty' 2>/dev/null || true)"
+      jq -n --arg name "$_h" --arg target "$TUNNEL_ID.cfargotunnel.com" \
+        '{type:"CNAME",name:$name,content:$target,ttl:1,proxied:true}' \
+        >"$TMPDIR_WORK/cname.json"
+      if [[ -n "$_eid" ]]; then
+        cf_api PUT "/zones/$CF_ZONE_ID/dns_records/$_eid" "$TMPDIR_WORK/cname.json" \
+          2>/dev/null | jq -e '.success' >/dev/null || warn "CNAME $_h 更新失败"
+      else
+        cf_api POST "/zones/$CF_ZONE_ID/dns_records" "$TMPDIR_WORK/cname.json" \
+          2>/dev/null | jq -e '.success' >/dev/null || warn "CNAME $_h 创建失败"
+      fi
+    done
+    # Access：策略 UI（Allow 本人邮箱）+ 面板应用；订阅域名不建
+    _policy_id="$(cf_api GET "/accounts/$CF_ACCOUNT_ID/access/policies" 2>/dev/null \
+      | jq -r '[.result[]? | select(.name == "UI")][0].id // empty' 2>/dev/null || true)"
+    if [[ -z "$_policy_id" ]]; then
+      jq -n --arg email "$ACCESS_EMAIL" \
+        '{name:"UI", decision:"allow", include:[{email:{email:$email}}]}' \
+        >"$TMPDIR_WORK/policy.json"
+      _policy_id="$(cf_api POST "/accounts/$CF_ACCOUNT_ID/access/policies" \
+        "$TMPDIR_WORK/policy.json" 2>/dev/null | jq -r '.result.id // empty' 2>/dev/null || true)"
+    fi
+    _app_id="$(cf_api GET "/accounts/$CF_ACCOUNT_ID/access/apps" 2>/dev/null \
+      | jq -r --arg d "$PANEL_HOST" \
+          '[.result[]? | select(.domain == $d)][0].id // empty' 2>/dev/null || true)"
+    if [[ -n "$_policy_id" && -z "$_app_id" ]]; then
+      jq -n --arg name "3x-ui $DOMAIN" --arg domain "$PANEL_HOST" --arg pid "$_policy_id" \
+        '{name:$name, domain:$domain, type:"self_hosted",
+          session_duration:"24h", policies:[{id:$pid}]}' >"$TMPDIR_WORK/app.json"
+      _app_id="$(cf_api POST "/accounts/$CF_ACCOUNT_ID/access/apps" \
+        "$TMPDIR_WORK/app.json" 2>/dev/null | jq -r '.result.id // empty' 2>/dev/null || true)"
+    fi
+    if [[ -n "$_app_id" ]]; then
+      log "Access 已建：$PANEL_HOST（策略 UI，仅 $ACCESS_EMAIL）；$SUB_HOST 不加 Access"
+    else
+      warn "Access 创建失败（token 缺 Access: Apps and Policies Edit 权限？），稍后手动建"
+    fi
+  fi
+fi
+
+# ---------- 节点证书（acme.sh + DNS 验证） ----------
+if [[ -n "${CF_API_TOKEN:-}" ]]; then
+  log "签发通配证书 *.$DOMAIN（DNS 验证）"
+  if [[ ! -x /root/.acme.sh/acme.sh ]]; then
+    curl -fsSL https://get.acme.sh | sh -s "email=$ACME_EMAIL"
+  fi
+  /root/.acme.sh/acme.sh --set-default-ca --server letsencrypt
+  CF_Token="$CF_API_TOKEN" CF_Zone_ID="$CF_ZONE_ID" \
+    /root/.acme.sh/acme.sh --issue --dns dns_cf -d "*.$DOMAIN" -d "$DOMAIN" \
+    || [[ -f "/root/.acme.sh/*.$DOMAIN/fullchain.cer" ]] \
+    || die "证书签发失败，检查 CF token 权限（Zone Read + DNS Edit）与 Zone ID"
+  mkdir -p /etc/ssl/node
+  /root/.acme.sh/acme.sh --install-cert -d "*.$DOMAIN" \
+    --key-file /etc/ssl/node/key.pem \
+    --fullchain-file /etc/ssl/node/fullchain.pem \
+    --reloadcmd "systemctl restart x-ui || true"
+  chmod 600 /etc/ssl/node/key.pem
+  chmod 644 /etc/ssl/node/fullchain.pem
+fi
+
+# ---------- 安装 3x-ui（官方 release 包，手动安装方式） ----------
+if [[ "$XUI_VERSION" == latest ]]; then
+  XUI_VERSION="$(curl -fsSL https://api.github.com/repos/MHSanaei/3x-ui/releases/latest \
+    | jq -r '.tag_name')"
+  [[ -n "$XUI_VERSION" && "$XUI_VERSION" != null ]] || die "获取 3x-ui 最新版本失败"
+fi
+log "安装 3x-ui $XUI_VERSION ($XUI_ARCH)"
+curl -fL --retry 3 -o "$TMPDIR_WORK/x-ui.tar.gz" \
+  "https://github.com/MHSanaei/3x-ui/releases/download/$XUI_VERSION/x-ui-linux-$XUI_ARCH.tar.gz"
+if curl -fsSL --max-time 15 -o "$TMPDIR_WORK/x-ui.tar.gz.sha256" \
+     "https://github.com/MHSanaei/3x-ui/releases/download/$XUI_VERSION/x-ui-linux-$XUI_ARCH.tar.gz.sha256" 2>/dev/null; then
+  (cd "$TMPDIR_WORK" && sha256sum -c x-ui.tar.gz.sha256 >/dev/null) \
+    || die "3x-ui 安装包校验和不匹配，已停止"
+  log "安装包校验和验证通过"
+fi
+tar -xzf "$TMPDIR_WORK/x-ui.tar.gz" -C "$TMPDIR_WORK"
+[[ -x "$TMPDIR_WORK/x-ui/x-ui" ]] || die "3x-ui 安装包结构异常"
+
+if [[ "$EXISTING" == 1 ]]; then
+  BACKUP_DIR="/root/3x-ui-backup-$(date +%Y%m%d%H%M%S)"
+  mkdir -p "$BACKUP_DIR"; chmod 700 "$BACKUP_DIR"
+  for db in /etc/x-ui/x-ui.db /usr/local/x-ui/x-ui.db; do
+    [[ -f "$db" ]] && cp -a "$db" "$BACKUP_DIR/"
+  done
+  log "已有数据库已备份到 $BACKUP_DIR"
+  systemctl stop x-ui || true
+fi
+rm -rf /usr/local/x-ui /usr/bin/x-ui
+chmod +x "$TMPDIR_WORK/x-ui/x-ui" "$TMPDIR_WORK/x-ui/x-ui.sh" \
+  "$TMPDIR_WORK"/x-ui/bin/xray-linux-* 2>/dev/null || true
+cp "$TMPDIR_WORK/x-ui/x-ui.sh" /usr/bin/x-ui
+cp -f "$TMPDIR_WORK/x-ui/x-ui.service" /etc/systemd/system/
+mv "$TMPDIR_WORK/x-ui" /usr/local/
+mkdir -p /etc/x-ui
+systemctl daemon-reload
+systemctl enable x-ui >/dev/null
+
+# ---------- 面板凭据与监听 ----------
+PANEL_USER="${PANEL_USER:-admin$(rand_alnum 6)}"
+PANEL_PASS="${PANEL_PASS:-$(rand_alnum 20)}"
+BASE_PATH="${BASE_PATH:-$(rand_alnum 18)}"
+BASE_PATH="${BASE_PATH#/}"; BASE_PATH="${BASE_PATH%/}"
+CERT_FILE=""; KEY_FILE=""
+[[ -f /etc/ssl/node/fullchain.pem && -f /etc/ssl/node/key.pem ]] && \
+  { CERT_FILE=/etc/ssl/node/fullchain.pem; KEY_FILE=/etc/ssl/node/key.pem; }
+if [[ "$MODE" == tunnel ]]; then
+  PANEL_LISTEN="127.0.0.1"; SUB_LISTEN="127.0.0.1"
+  PANEL_CERT=""; PANEL_KEY=""; SUB_CERT=""; SUB_KEY=""
+  SUB_URI="https://$SUB_HOST"
+else
+  PANEL_LISTEN="0.0.0.0"; SUB_LISTEN="0.0.0.0"
+  PANEL_CERT="$CERT_FILE"; PANEL_KEY="$KEY_FILE"
+  SUB_CERT="$CERT_FILE"; SUB_KEY="$KEY_FILE"
+  if [[ -n "$CERT_FILE" ]]; then SUB_URI="https://$SUB_HOST:$SUB_PORT"
+  else SUB_URI="http://$SUB_HOST:$SUB_PORT"; fi
+fi
+log "设置面板账号/端口/随机路径，监听 $PANEL_LISTEN:$PANEL_PORT"
+/usr/local/x-ui/x-ui setting -username "$PANEL_USER" -password "$PANEL_PASS" \
+  -port "$PANEL_PORT" -webBasePath "$BASE_PATH" -listenIP "$PANEL_LISTEN" \
+  || /usr/local/x-ui/x-ui setting -username "$PANEL_USER" -password "$PANEL_PASS" \
+       -port "$PANEL_PORT" -webBasePath "$BASE_PATH"
+# 先以 HTTP 启动完成 API 配置，纯版证书在设置写入后才生效
+/usr/local/x-ui/x-ui setting -webCertFile "" -webKeyFile "" >/dev/null 2>&1 || true
+systemctl restart x-ui
+
+PANEL_BASE="http://127.0.0.1:$PANEL_PORT/$BASE_PATH"
+wait_panel() {
+  local i code
+  for i in $(seq 1 30); do
+    code="$(curl -sk -o /dev/null -w '%{http_code}' --max-time 3 "$PANEL_BASE/" || true)"
+    [[ "$code" =~ ^(200|301|302|307|308)$ ]] && return 0
+    sleep 1
+  done
+  die "面板 30 秒内未响应，查日志：journalctl -u x-ui -n 50 --no-pager"
+}
+wait_panel
+log "面板已在本机响应"
+
+# ---------- 汇总（可多次调用，后写覆盖先写） ----------
+write_summary() {
+SUMMARY=/root/3x-ui-dual-summary.txt
+umask 077
+if [[ "$MODE" == tunnel ]]; then
+  PANEL_URL="https://$PANEL_HOST/$BASE_PATH/"
+  PANEL_LISTEN_DESC="127.0.0.1:$PANEL_PORT（Tunnel 路由 http://localhost:$PANEL_PORT，加 Access）"
+  SUB_LISTEN_DESC="127.0.0.1:$SUB_PORT（Tunnel 路由 http://localhost:$SUB_PORT，不加 Access）"
+  SUB_BASE="https://$SUB_HOST"
+else
+  if [[ -n "${CERT_FILE:-}" ]]; then
+    PANEL_URL="https://$PANEL_HOST:$PANEL_PORT/$BASE_PATH/"
+    SUB_BASE="https://$SUB_HOST:$SUB_PORT"
+  else
+    PANEL_URL="http://$PANEL_HOST:$PANEL_PORT/$BASE_PATH/"
+    SUB_BASE="http://$SUB_HOST:$SUB_PORT"
+  fi
+  PANEL_LISTEN_DESC="0.0.0.0:$PANEL_PORT（公网直连）"
+  SUB_LISTEN_DESC="0.0.0.0:$SUB_PORT（公网直连）"
+fi
+cat >"$SUMMARY" <<EOF
+3x-ui 一键搭建汇总（$(date '+%F %T')，脚本 v$SCRIPT_VERSION，模式 $MODE）
+3x-ui 版本: $XUI_VERSION
+面板地址:   $PANEL_URL
+面板账号:   $PANEL_USER
+面板密码:   $PANEL_PASS
+面板监听:   $PANEL_LISTEN_DESC
+订阅监听:   $SUB_LISTEN_DESC
+v2rayN 订阅: $SUB_BASE/sub/${SUB_ID:-（尚未生成）}
+Clash 订阅:  $SUB_BASE/clash/${SUB_ID:-（尚未生成）}（含分流规则与 DNS 配置）
+节点域名:   $NODE_HOST（灰云 A -> $PUBLIC_IP）
+节点模式:   $NODE_MODE（端口 $NODE_PORT）
+出口:       ${EXIT_TAG:-direct}（WARP_MODE=$WARP_MODE）
+路由:       $ROUTING_MODE（完整 10 条）
+客户端 UUID: ${CLIENT_UUID:-（尚未生成）}
+subId:      ${SUB_ID:-（尚未生成）}
+EOF
+if [[ "$NEED_XHTTP" == 1 && -n "${REALITY_PUBLIC_KEY:-}" ]]; then
+  cat >>"$SUMMARY" <<EOF
+REALITY dest/SNI: $REALITY_DEST / $REALITY_SNI
+REALITY 公钥: $REALITY_PUBLIC_KEY
+REALITY shortId: $REALITY_SHORT_ID
+XHTTP 路径: /$XHTTP_PATH
+EOF
+fi
+if [[ "$NEED_HY2" == 1 ]]; then
+  cat >>"$SUMMARY" <<EOF
+Hy2 auth:   ${HY2_AUTH:-（尚未生成）}
+Hy2 Salamander 密码: ${HY2_OBFS_PASSWORD:-（尚未生成）}
+Hy2 证书:   /etc/ssl/node/fullchain.pem（acme.sh 自动续期）
+EOF
+fi
+if [[ "$MODE" == tunnel ]]; then
+  cat >>"$SUMMARY" <<EOF
+
+剩余手动步骤：
+1. 云安全组放行 SSH + TCP $NODE_PORT + UDP $NODE_PORT（面板/订阅端口不要开公网）
+2. Tunnel 加两条 Public Hostname：$PANEL_SUB -> http://localhost:$PANEL_PORT；
+   $SUB_SUB -> http://localhost:$SUB_PORT（路径留空，不要手动建 A 记录）
+3. Access 只给 $PANEL_HOST 建应用（策略 UI，Allow 本人邮箱）；$SUB_HOST 不建
+4. 浏览器打开面板地址验证先跳 Access 登录；客户端更新订阅验证节点地址为 $NODE_HOST
+EOF
+else
+  cat >>"$SUMMARY" <<EOF
+
+剩余手动步骤：
+1. 云安全组放行 SSH + TCP $NODE_PORT + UDP $NODE_PORT + 面板端口 $PANEL_PORT + 订阅端口 $SUB_PORT
+2. 确认 $PANEL_HOST / $SUB_HOST / $NODE_HOST 三条 A 记录灰云指向 $PUBLIC_IP
+3. 浏览器打开面板地址登录；客户端更新订阅验证节点地址为 $NODE_HOST
+4. 面板在公网：随机路径和强密码不要泄露，建议后续改走 Tunnel 版或限制来源 IP
+EOF
+fi
+chmod 600 "$SUMMARY"
+}
+
+# ---------- 面板 API ----------
+COOKIE_JAR="$TMPDIR_WORK/cookies.txt"
+CSRF_TOKEN=""
+api_login() {
+  jq -n --arg u "$PANEL_USER" --arg p "$PANEL_PASS" \
+    '{username:$u,password:$p,twoFactorCode:""}' >"$TMPDIR_WORK/login.json"
+  chmod 600 "$TMPDIR_WORK/login.json"
+  local resp
+  resp="$(curl -fskS -c "$COOKIE_JAR" -H 'Content-Type: application/json' \
+    --data @"$TMPDIR_WORK/login.json" "$PANEL_BASE/login")"
+  [[ "$(jq -r '.success' <<<"$resp")" == true ]] \
+    || die "面板 API 登录失败: $(jq -r '.msg // .' <<<"$resp")"
+  local path
+  for path in "/panel/csrf-token" "/csrf-token"; do
+    resp="$(curl -fskS -b "$COOKIE_JAR" "$PANEL_BASE$path" 2>/dev/null || true)"
+    CSRF_TOKEN="$(jq -r '.obj // empty' <<<"$resp" 2>/dev/null || true)"
+    [[ -n "$CSRF_TOKEN" ]] && break
+  done
+  [[ -n "$CSRF_TOKEN" ]] || warn "未取到 CSRF token，写操作可能被拒（旧版本可忽略）"
+}
+# api_post <输出文件> <JSON文件或-> <路径1> [路径2...]：依次尝试，成功即停
+api_post() {
+  local out="$1" data="$2"; shift 2
+  local path resp
+  for path in "$@"; do
+    if [[ "$data" == "-" ]]; then
+      resp="$(curl -skS -b "$COOKIE_JAR" -H "X-CSRF-Token: $CSRF_TOKEN" \
+        -H 'Content-Type: application/json' -X POST "$PANEL_BASE$path" || true)"
+    else
+      resp="$(curl -skS -b "$COOKIE_JAR" -H "X-CSRF-Token: $CSRF_TOKEN" \
+        -H 'Content-Type: application/json' --data @"$data" \
+        "$PANEL_BASE$path" || true)"
+    fi
+    if [[ "$(jq -r '.success // false' <<<"$resp" 2>/dev/null)" == true ]]; then
+      printf '%s' "$resp" >"$out"; return 0
+    fi
+    printf '%s' "$resp" >"$out"
+  done
+  return 1
+}
+api_login
+
+# Xray 模板更新：面板接口读表单字段 xraySetting + outboundTestUrl
+api_post_xray_update() { # $1=输出文件 $2={"xraySetting":"..."} JSON 文件
+  local out="$1" data="$2" raw="$TMPDIR_WORK/xray-raw.json" path resp
+  jq -r '.xraySetting' "$data" >"$raw"; chmod 600 "$raw"
+  for path in /panel/api/xray/update /panel/xray/update; do
+    resp="$(curl -skS -b "$COOKIE_JAR" -H "X-CSRF-Token: $CSRF_TOKEN" \
+      --data-urlencode "xraySetting@$raw" \
+      --data-urlencode "outboundTestUrl=https://www.google.com/generate_204" \
+      "$PANEL_BASE$path" || true)"
+    printf '%s' "$resp" >"$out"
+    [[ "$(jq -r '.success // false' <<<"$resp" 2>/dev/null)" == true ]] && return 0
+  done
+  return 1
+}
+
+# ---------- 订阅与面板设置 ----------
+log "写入订阅设置（$SUB_LISTEN:$SUB_PORT，URI $SUB_URI）+ Clash 分流"
+api_post "$TMPDIR_WORK/settings.json" - \
+  /panel/api/setting/all /panel/setting/all \
+  || die "读取面板设置失败: $(jq -r '.msg // .' "$TMPDIR_WORK/settings.json" 2>/dev/null)"
+chmod 600 "$TMPDIR_WORK/settings.json"
+cp "$TMPDIR_WORK/settings.json" "$TMPDIR_WORK/settings-clean.json"
+build_clash_rules_yaml >"$TMPDIR_WORK/clash-rules.yaml"
+jq --argjson panelPort "$PANEL_PORT" --argjson subPort "$SUB_PORT" \
+   --arg basePath "/$BASE_PATH/" --arg subHost "$SUB_HOST" \
+   --arg panelListen "$PANEL_LISTEN" --arg subListen "$SUB_LISTEN" \
+   --arg panelCert "$PANEL_CERT" --arg panelKey "$PANEL_KEY" \
+   --arg subCert "$SUB_CERT" --arg subKey "$SUB_KEY" --arg subURI "$SUB_URI" \
+   --rawfile clashRules "$TMPDIR_WORK/clash-rules.yaml" '
+  .obj
+  | .webListen = $panelListen | .webPort = $panelPort | .webBasePath = $basePath
+  | .webCertFile = $panelCert | .webKeyFile = $panelKey
+  | .subEnable = true | .subListen = $subListen | .subPort = $subPort
+  | .subPath = "/sub/" | .subDomain = $subHost
+  | .subCertFile = $subCert | .subKeyFile = $subKey
+  | .subURI = $subURI | .subJsonURI = "" | .subClashURI = ""
+  | .subClashEnable = true | .subClashPath = "/clash/"
+  | .subClashEnableRouting = true | .subClashRules = $clashRules
+  | .subEncrypt = true | .remarkTemplate = "{{EMAIL}}-{{INBOUND}}"
+  | .subShowIdentityOnAllLinks = true | .subInfoNodeEnable = false
+  | .subCalendarExpireInclusive = false
+  | .subJsonEnable = false
+' "$TMPDIR_WORK/settings-clean.json" >"$TMPDIR_WORK/settings-new.json"
+api_post "$TMPDIR_WORK/settings-resp.json" "$TMPDIR_WORK/settings-new.json" \
+  /panel/api/setting/update /panel/setting/update \
+  || die "写入面板设置失败: $(jq -r '.msg // .' "$TMPDIR_WORK/settings-resp.json" 2>/dev/null)"
+systemctl restart x-ui
+if [[ "$MODE" == pure && -n "$CERT_FILE" ]]; then
+  PANEL_BASE="https://127.0.0.1:$PANEL_PORT/$BASE_PATH"
+fi
+wait_panel
+api_login
+CLIENT_UUID="" SUB_ID="" HY2_AUTH="" HY2_OBFS_PASSWORD=""
+write_summary
+log "中间汇总已落盘 $SUMMARY（中途失败凭据也不丢）"
+
+# ---------- warp-masque 出站注册 ----------
+EXIT_TAG="direct"
+WARP_OUTBOUND_FILE=""
+if [[ "$WARP_MODE" == warp-masque ]]; then
+  log "注册 WARP 设备并生成 warp-masque 出站（面板 regMasque 接口）"
+  if api_post "$TMPDIR_WORK/warp-reg.json" - \
+       /panel/api/xray/warp/regMasque /panel/xray/warp/regMasque; then
+    chmod 600 "$TMPDIR_WORK/warp-reg.json"
+    if build_warp_outbound "$TMPDIR_WORK/warp-reg.json" \
+         >"$TMPDIR_WORK/warp-outbound.json" 2>/dev/null \
+       && jq -e '.streamSettings.masqueSettings.warp.privateKey
+                 and (.streamSettings.masqueSettings.warp.address | length > 0)' \
+            "$TMPDIR_WORK/warp-outbound.json" >/dev/null; then
+      chmod 600 "$TMPDIR_WORK/warp-outbound.json"
+      WARP_OUTBOUND_FILE="$TMPDIR_WORK/warp-outbound.json"
+      EXIT_TAG="warp-masque"
+      log "warp-masque 出站已生成（endpoint $(jq -r '.settings.address' "$WARP_OUTBOUND_FILE")）"
+    else
+      warn "regMasque 返回内容无法生成出站，兜底改走 direct"
+    fi
+  else
+    warn "WARP 注册失败（需 3x-ui >= v3.10.0 且能访问 Cloudflare），兜底改走 direct：$(jq -r '.msg // .' "$TMPDIR_WORK/warp-reg.json" 2>/dev/null)"
+  fi
+fi
+
+# ---------- 完整服务端路由（失败自动回滚） ----------
+if [[ "$ROUTING_MODE" == full ]]; then
+  # 硬校验：没有 warp-masque 出站时，路由里绝不能出现 warp-masque 标签，
+  # 否则 3x-ui 保存/启动会报 outbound not found
+  if [[ "$EXIT_TAG" == warp-masque && -z "$WARP_OUTBOUND_FILE" ]]; then
+    warn "warp-masque 出站未生成，路由出口强制改 direct"
+    EXIT_TAG="direct"
+  fi
+  log "写入完整路由（10 条，兜底 $EXIT_TAG）+ 常规配置（Freedom AsIs/Happy Eyeballs 250ms/IPIfNonMatch）"
+  build_routing_rules "$EXIT_TAG" >"$TMPDIR_WORK/rules.json"
+  if [[ "$EXIT_TAG" == direct ]] && grep -q 'warp-masque' "$TMPDIR_WORK/rules.json"; then
+    die "内部错误：直连模式路由仍含 warp-masque 标签，已停止避免面板报错"
+  fi
+  if api_post "$TMPDIR_WORK/xray.json" - /panel/api/xray/ /panel/xray/; then
+    python3 - "$TMPDIR_WORK/xray.json" "$TMPDIR_WORK/xray-new.json" \
+      "$TMPDIR_WORK/rules.json" "$WARP_OUTBOUND_FILE" "$EXIT_TAG" <<'PYEOF2'
+import json, sys
+resp = json.load(open(sys.argv[1]))
+obj = resp.get("obj")
+if isinstance(obj, str):
+    try:
+        parsed = json.loads(obj)
+        cfg = json.loads(parsed["xraySetting"]) if isinstance(parsed, dict) and "xraySetting" in parsed else parsed
+    except Exception:
+        cfg = {}
+elif isinstance(obj, dict) and "xraySetting" in obj:
+    cfg = json.loads(obj["xraySetting"])
+elif isinstance(obj, dict):
+    cfg = obj
+else:
+    cfg = {}
+open(sys.argv[2] + ".orig", "w").write(json.dumps({"xraySetting": json.dumps(cfg)}))
+rules = json.load(open(sys.argv[3]))
+warp_file, exit_tag = sys.argv[4], sys.argv[5]
+cfg.setdefault("routing", {})
+cfg["routing"]["domainStrategy"] = "IPIfNonMatch"
+cfg["routing"].pop("script", None)
+cfg["routing"]["rules"] = rules
+cfg["routing"].pop("balancers", None)
+outbounds = [o for o in (cfg.get("outbounds") or [])
+             if not (isinstance(o, dict) and o.get("tag") == "warp-masque")]
+tags = {o.get("tag") for o in outbounds if isinstance(o, dict)}
+if "direct" not in tags:
+    outbounds.append({"tag": "direct", "protocol": "freedom", "settings": {}})
+if "blocked" not in tags:
+    outbounds.append({"tag": "blocked", "protocol": "blackhole", "settings": {}})
+if warp_file:
+    outbounds.append(json.load(open(warp_file)))
+for o in outbounds:
+    if isinstance(o, dict) and o.get("tag") == "direct":
+        o["protocol"] = "freedom"
+        st = o.get("settings") if isinstance(o.get("settings"), dict) else {}
+        st["domainStrategy"] = "AsIs"
+        o["settings"] = st
+        ss = o.get("streamSettings") if isinstance(o.get("streamSettings"), dict) else {}
+        sock = ss.get("sockopt") if isinstance(ss.get("sockopt"), dict) else {}
+        sock["domainStrategy"] = "AsIs"
+        sock["happyEyeballs"] = {"tryDelayMs": 250, "prioritizeIPv6": False}
+        ss["sockopt"] = sock
+        o["streamSettings"] = ss
+cfg["outbounds"] = outbounds
+open(sys.argv[2], "w").write(json.dumps({"xraySetting": json.dumps(cfg)}))
+PYEOF2
+    if api_post_xray_update "$TMPDIR_WORK/xray-resp.json" "$TMPDIR_WORK/xray-new.json"; then
+      api_post "$TMPDIR_WORK/restart.json" - \
+        /panel/api/server/restartXrayService || systemctl restart x-ui
+      sleep 3
+      if ! systemctl is-active --quiet x-ui || ! pgrep -f 'xray-linux' >/dev/null; then
+        warn "路由写入后 Xray 异常，回滚原模板"
+        api_post_xray_update "$TMPDIR_WORK/xray-rb.json" "$TMPDIR_WORK/xray-new.json.orig" || true
+        systemctl restart x-ui; wait_panel; api_login
+        warn "路由已回滚为面板默认，稍后在面板里手动核对 geodata 分类与 warp-masque 出站"
+        EXIT_TAG="direct（路由已回滚）"
+      fi
+    else
+      warn "路由写入被面板拒绝，已跳过（不影响节点）：$(jq -r '.msg // .' "$TMPDIR_WORK/xray-resp.json" 2>/dev/null)"
+    fi
+  else
+    warn "读不到 Xray 模板，已跳过路由写入（不影响节点）"
+  fi
+fi
+
+# ---------- 创建入站 ----------
+CLIENT_UUID="$(cat /proc/sys/kernel/random/uuid)"
+SUB_ID="$(rand_alnum 16)"
+HY2_AUTH="$(rand_alnum 24)"
+HY2_OBFS_PASSWORD="$(rand_alnum 24)"
+XHTTP_PATH="$(rand_alnum 12)"
+
+existing_remarks=""
+if curl -fskS -b "$COOKIE_JAR" "$PANEL_BASE/panel/api/inbounds/list" \
+     >"$TMPDIR_WORK/inbounds.json" 2>/dev/null; then
+  existing_remarks="$(jq -r '.obj[]?.remark // empty' "$TMPDIR_WORK/inbounds.json" 2>/dev/null || true)"
+fi
+
+if [[ "$NEED_XHTTP" == 1 ]]; then
+  if grep -qx "xhttp-reality" <<<"$existing_remarks"; then
+    warn "已存在 xhttp-reality 入站，跳过创建（凭据以面板现有为准）"
+  else
+    XRAY_BIN="$(ls /usr/local/x-ui/bin/xray-linux-* 2>/dev/null | head -1)"
+    [[ -n "$XRAY_BIN" ]] || die "找不到 Xray 二进制，无法生成 REALITY 密钥"
+    keys="$("$XRAY_BIN" x25519)"
+    REALITY_PRIVATE_KEY="$(awk -F': ' '/[Pp]rivate/{print $2}' <<<"$keys" | tr -d ' \r')"
+    REALITY_PUBLIC_KEY="$(awk -F': ' '/[Pp]ublic/{print $2}' <<<"$keys" | tr -d ' \r')"
+    [[ -n "$REALITY_PRIVATE_KEY" && -n "$REALITY_PUBLIC_KEY" ]] \
+      || die "REALITY 密钥生成失败: $keys"
+    REALITY_SHORT_ID="$(rand_hex 4)"
+    log "创建 XHTTP+REALITY 入站（TCP $NODE_PORT，dest $REALITY_DEST，SNI $REALITY_SNI）"
+    build_xhttp_payload >"$TMPDIR_WORK/xhttp.json"; chmod 600 "$TMPDIR_WORK/xhttp.json"
+    api_post "$TMPDIR_WORK/xhttp-resp.json" "$TMPDIR_WORK/xhttp.json" \
+      /panel/api/inbounds/add \
+      || die "XHTTP 入站创建失败: $(jq -r '.msg // .' "$TMPDIR_WORK/xhttp-resp.json" 2>/dev/null)"
+  fi
+fi
+if [[ "$NEED_HY2" == 1 ]]; then
+  if grep -qx "hy2" <<<"$existing_remarks"; then
+    warn "已存在 hy2 入站，跳过创建（凭据以面板现有为准）"
+  else
+    log "创建 Hy2 入站（UDP $NODE_PORT，Salamander 混淆，无 masquerade/端口跳跃）"
+    build_hy2_payload >"$TMPDIR_WORK/hy2.json"; chmod 600 "$TMPDIR_WORK/hy2.json"
+    api_post "$TMPDIR_WORK/hy2-resp.json" "$TMPDIR_WORK/hy2.json" \
+      /panel/api/inbounds/add \
+      || die "Hy2 入站创建失败: $(jq -r '.msg // .' "$TMPDIR_WORK/hy2-resp.json" 2>/dev/null)"
+  fi
+fi
+if [[ "$NODE_MODE" != none ]]; then
+  api_post "$TMPDIR_WORK/restart2.json" - \
+    /panel/api/server/restartXrayService || systemctl restart x-ui
+  sleep 2
+fi
+
+# ---------- cloudflared（仅 Tunnel 版） ----------
+if [[ "$MODE" == tunnel ]]; then
+log "安装 cloudflared"
+mkdir -p --mode=0755 /usr/share/keyrings
+curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg \
+  >/usr/share/keyrings/cloudflare-main.gpg
+echo 'deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main' \
+  >/etc/apt/sources.list.d/cloudflared.list
+apt-get update -y
+apt-get install -y -o Dpkg::Options::=--force-confold cloudflared
+if [[ -n "${TUNNEL_TOKEN:-}" ]]; then
+  if systemctl cat cloudflared >/dev/null 2>&1; then
+    if [[ "${REPLACE_TUNNEL:-0}" == 1 ]]; then
+      cloudflared service uninstall || true
+    else
+      warn "cloudflared 服务已存在，跳过注册（要换 token 请加 REPLACE_TUNNEL=1）"
+      TUNNEL_TOKEN=""
+    fi
+  fi
+  if [[ -n "${TUNNEL_TOKEN:-}" ]]; then
+    cloudflared service install "$TUNNEL_TOKEN" \
+      || warn "Tunnel 注册失败（token 可能无效），其余配置不受影响，换 token 后手动执行 cloudflared service install <token>"
+  fi
+  systemctl enable cloudflared >/dev/null 2>&1 || true
+  systemctl restart cloudflared || true
+else
+  warn "未提供 Tunnel token：稍后手动执行 cloudflared service install <token>"
+fi
+fi
+unset TUNNEL_TOKEN CF_API_TOKEN
+
+# ---------- 验证 ----------
+log "验证本机监听与订阅"
+if [[ "$MODE" == tunnel ]]; then
+  ss -tlnp | grep -E "127\.0\.0\.1:($PANEL_PORT|$SUB_PORT)\b" || \
+    warn "面板/订阅未确认只听 127.0.0.1，查 ss -tlnp"
+else
+  ss -tlnp | grep -E "[:.]($PANEL_PORT|$SUB_PORT)\b" || \
+    warn "面板/订阅端口未确认监听，查 ss -tlnp"
+fi
+if [[ "$NEED_XHTTP" == 1 ]]; then
+  ss -tln | grep -qE "[:.]$NODE_PORT\b" && log "TCP $NODE_PORT 正在监听" \
+    || warn "TCP $NODE_PORT 未监听，查 journalctl -u x-ui -n 50"
+fi
+if [[ "$NEED_HY2" == 1 ]]; then
+  ss -uln | grep -qE "[:.]$NODE_PORT\b" && log "UDP $NODE_PORT 正在监听" \
+    || warn "UDP $NODE_PORT 未监听，查 journalctl -u x-ui -n 50"
+fi
+SUB_SCHEME="http"; [[ "$MODE" == pure && -n "$CERT_FILE" ]] && SUB_SCHEME="https"
+sub_code="$(curl -sk -o /dev/null -w '%{http_code}' --max-time 5 \
+  -H "Host: $SUB_HOST" "$SUB_SCHEME://127.0.0.1:$SUB_PORT/sub/$SUB_ID" || true)"
+[[ "$sub_code" == 200 ]] && log "本机订阅拉取正常（200）" \
+  || warn "本机订阅返回 $sub_code（入站跳过创建时 subId 不匹配属正常）"
+
+write_summary
+trap - ERR
+log "完成。汇总（含全部凭据）已写到 $SUMMARY"
+echo
+cat "$SUMMARY"

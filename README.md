@@ -1,0 +1,47 @@
+# 3x-ui 一键搭建（双菜单版）
+
+Debian/Ubuntu VPS 上一键搭建 3x-ui，两种模式二选一：
+
+1. **纯 3x-ui 版**：面板/订阅公网直连（有证书走 HTTPS）
+2. **3x-ui + Cloudflare Tunnel 版**：面板/订阅只听 127.0.0.1，经 Tunnel 暴露，面板加 Access，订阅不加
+
+两版相同：XHTTP+REALITY + Hysteria2（Salamander 混淆）节点、warp-masque/直连出口二选一（默认 warp-masque）、完整服务端路由、Clash 订阅分流、开放本机全部端口。
+
+## 使用
+
+```bash
+sudo bash install-3x-ui-dual.sh            # 交互：选菜单后逐项输入
+sudo bash install-3x-ui-dual.sh --dry-run  # 只打印计划
+bash install-3x-ui-dual.sh --self-test     # 本地自检（需 jq）
+```
+
+交互项：根域名、面板/订阅/节点子域名前缀（必填自定义）、端口（逐个回车随机分配或填自定义）、节点模式、REALITY 目标/SNI（默认 aws.amazon.com）、出口、路由、版本、Tunnel token、Cloudflare API token。
+
+汇总（含全部凭据）写到 `/root/3x-ui-dual-summary.txt`（权限 600）。
+
+## Cloudflare 全自动（可选）
+
+API token 给足权限后，Tunnel 路由和 Access 也自动建：
+
+| 权限 | 用途 |
+|---|---|
+| Zone Read + DNS Edit | 节点 A 记录、Tunnel CNAME、acme.sh DNS 验证签通配证书 |
+| Account: Cloudflare Tunnel Edit | 建 Tunnel、写路由、取 token |
+| Account: Access: Apps and Policies Edit | 建 Access 应用与策略 UI（仅面板域名） |
+
+运行时填 Account ID 和 Access 允许的邮箱即可；不填则 Tunnel/Access 手动。
+
+## 无人值守
+
+```bash
+MODE=tunnel DOMAIN=example.com PANEL_SUB=mb SUB_SUB=sub NODE_SUB=node \
+PORT_MODE=auto CF_API_TOKEN=xxx CF_ZONE_ID=xxx CF_ACCOUNT_ID=xxx \
+ACCESS_EMAIL=you@example.com ASSUME_YES=1 sudo -E bash install-3x-ui-dual.sh
+```
+
+全部环境变量见脚本头注释（`bash install-3x-ui-dual.sh --help`）。
+
+## 仍需手动
+
+- 云安全组放行节点端口 TCP+UDP（纯版还要放行面板/订阅端口）
+- 未给 Cloudflare 权限时：后台建 Tunnel、加两条路由、给面板域名建 Access
