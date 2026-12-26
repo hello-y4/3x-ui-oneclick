@@ -61,3 +61,7 @@ BBR、系统更新、上海时区+时间同步、Swap 添加/删除、开放本�
 ```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/hello-y4/3x-ui-oneclick/main/vps-optimize.sh)
 ```
+
+## Web UI 版
+
+网页填 SSH 直接部署，VPS（Docker / Node）或 Cloudflare Worker 三种部署，见 [web/README.md](web/README.md)。
