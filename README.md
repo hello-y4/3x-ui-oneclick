@@ -7,6 +7,14 @@ Debian/Ubuntu VPS 上一键搭建 3x-ui，两种模式二选一：
 
 两版相同：XHTTP+REALITY + Hysteria2（Salamander 混淆）节点、warp-masque/直连出口二选一（默认 warp-masque）、完整服务端路由、Clash 订阅分流、开放本机全部端口。
 
+## 一键部署（VPS 上执行）
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/hello-y4/3x-ui-oneclick/main/install-3x-ui-dual.sh -o /root/install-3x-ui-dual.sh && sudo bash /root/install-3x-ui-dual.sh
+```
+
+3x-ui 本体由脚本自动拉取最新版官方 release 并校验安装，无需手动下载。
+
 ## 使用
 
 ```bash
