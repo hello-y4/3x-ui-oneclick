@@ -56,7 +56,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.26.8"
+SCRIPT_VERSION="2.26.9"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -806,7 +806,11 @@ trap 'warn "脚本在第 $LINENO 行出错，已停止。已完成步骤不会�
 # ---------- 系统准备 ----------
 log "系统更新并安装依赖"
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -y
+if ! apt-get update -y; then
+  warn "apt update 失败，移除 cloudflared 源后重试"
+  rm -f /etc/apt/sources.list.d/cloudflared.list
+  apt-get update -y
+fi
 apt-get install -y -o Dpkg::Options::=--force-confold curl wget tar jq python3 ca-certificates iproute2 openssl cron iptables socat
 systemctl enable --now cron >/dev/null 2>&1 || true
 # ---------- 公网 IP（建 A 记录/汇总要用） ----------
