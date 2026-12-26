@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>3x-ui 一键搭建</title>
+<style>
+body{font-family:system-ui,sans-serif;max-width:760px;margin:24px auto;padding:0 16px;line-height:1.5}
+fieldset{margin:14px 0;border:1px solid #ccc;border-radius:8px}
+label{display:block;margin:8px 0 2px;font-size:14px}
+input,select,textarea{width:100%;padding:8px;box-sizing:border-box}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+button{padding:10px 22px;font-size:16px;cursor:pointer}
+#log{background:#111;color:#ddd;padding:12px;height:380px;overflow:auto;white-space:pre-wrap;border-radius:8px}
+</style></head><body>
+<h2>3x-ui 一键搭建</h2>
+<fieldset><legend>管理</legend>
+<label>后端 API 地址（同源留空；前端放 CF Pages 时填 https://后端域名）</label><input id="api_base" placeholder="https://deploy.example.com">
+<label>ADMIN_TOKEN</label><input id="admin" type="password">
+</fieldset>
+<fieldset><legend>SSH（目标 VPS）</legend>
+<div class="row"><div><label>主机 IP/域名</label><input id="ssh_host"></div>
+<div><label>端口</label><input id="ssh_port" value="22"></div></div>
+<div class="row"><div><label>用户</label><input id="ssh_user" value="root"></div>
+<div><label>密码（或填私钥）</label><input id="ssh_pass" type="password"></div></div>
+<label>私钥（可选）</label><textarea id="ssh_key" rows="3"></textarea>
+</fieldset>
+<fieldset><legend>搭建参数</legend>
+<div class="row"><div><label>模式</label><select id="MODE">
+<option value="pure">1 纯 3x-ui 版</option><option value="tunnel">2 3x-ui + Tunnel 版</option></select></div>
+<div><label>域名（空=IP 直连）</label><input id="DOMAIN" placeholder="mtou.us.ci"></div></div>
+<div class="row"><div><label>面板端口（空=随机）</label><input id="PANEL_PORT"></div>
+<div><label>订阅端口（空=随机）</label><input id="SUB_PORT"></div></div>
+<div class="row"><div><label>节点端口（空=随机）</label><input id="NODE_PORT" value="443"></div>
+<div><label>节点</label><select id="NODE_MODE">
+<option value="both">全选 XHTTP+Hy2</option><option value="xhttp">单一 XHTTP+REALITY</option>
+<option value="hy2">单一 Hysteria2</option><option value="none">不建节点</option></select></div></div>
+<div class="row"><div><label>面板路径（空=随机）</label><input id="BASE_PATH"></div>
+<div><label>订阅路径</label><input id="SUB_PATH" value="sub"></div></div>
+<div class="row"><div><label>面板用户名（空=随机）</label><input id="PANEL_USER"></div>
+<div><label>面板密码（空=随机）</label><input id="PANEL_PASS" type="password"></div></div>
+<div class="row"><div><label>出口</label><select id="WARP_MODE">
+<option value="warp-masque">warp-masque</option><option value="direct">直连</option></select></div>
+<div><label>服务端路由</label><select id="ROUTING_MODE">
+<option value="full">完整写入</option><option value="none">不写</option></select></div></div>
+<div class="row"><div><label>版本</label><select id="XUI_SOURCE">
+<option value="official">官方最新</option><option value="mirror">本地仓库现有</option></select></div>
+<div><label>REALITY 目标</label><input id="REALITY_DEST" value="aws.amazon.com:443"></div></div>
+<label>Tunnel 版子域名前缀 面板/订阅/节点（空=随机，逗号分隔）</label><input id="subs" placeholder="mb,sub,node">
+<label>Cloudflare API token（空=手动 DNS/证书）</label><input id="CF_API_TOKEN" type="password">
+<label>Access 邮箱（Tunnel 全自动时填）</label><input id="ACCESS_EMAIL">
+<label><input type="checkbox" id="RECONFIGURE" style="width:auto"> 已有安装，重新配置（RECONFIGURE=1）</label>
+</fieldset>
+<button id="go">开始部署</button>
+<h3>日志</h3><div id="log"></div>
+<script>
+const $=id=>document.getElementById(id);$("api_base").value=localStorage.api_base||"";
+$("go").onclick=async()=>{
+  const env={};
+  for(const k of ["MODE","DOMAIN","PANEL_PORT","SUB_PORT","NODE_PORT","NODE_MODE","BASE_PATH","SUB_PATH","PANEL_USER","PANEL_PASS","WARP_MODE","ROUTING_MODE","XUI_SOURCE","REALITY_DEST","CF_API_TOKEN","ACCESS_EMAIL"]){
+    if($(k).value) env[k]=$(k).value;
+  }
+  const subs=$("subs").value.split(",").map(s=>s.trim());
+  if(subs[0])env.PANEL_SUB=subs[0]; if(subs[1])env.SUB_SUB=subs[1]; if(subs[2])env.NODE_SUB=subs[2];
+  if($("RECONFIGURE").checked)env.RECONFIGURE="1";
+  $("log").textContent="提交中…\n";
+  const base=$("api_base").value.replace(/\/$/,"");localStorage.api_base=base;
+  const r=await fetch(base+"/api/deploy",{method:"POST",
+    headers:{"Content-Type":"application/json","x-admin-token":$("admin").value},
+    body:JSON.stringify({ssh:{host:$("ssh_host").value,port:$("ssh_port").value,
+      username:$("ssh_user").value,password:$("ssh_pass").value,privateKey:$("ssh_key").value},env})});
+  const j=await r.json();
+  if(!r.ok){$("log").textContent="错误: "+(j.error||r.status);return;}
+  const resp=await fetch(base+"/api/jobs/"+j.jobId+"/log",{headers:{"x-admin-token":$("admin").value}});
+  const reader=resp.body.getReader(),dec=new TextDecoder();let buf="";
+  $("log").textContent="";
+  while(true){const{done,value}=await reader.read();if(done)break;
+    buf+=dec.decode(value,{stream:true});
+    const parts=buf.split("\n\n");buf=parts.pop();
+    for(const p of parts){if(p.startsWith("data: ")){
+      $("log").textContent+=JSON.parse(p.slice(6));
+      $("log").scrollTop=$("log").scrollHeight;}}}
+};
+</script></body></html>

@@ -1,0 +1,1 @@
+{"dependencies":{"ssh2":"^1.16.0"},"description":"3x-ui 一键搭建 Web UI（后端 SSH 直接部署）","engines":{"node":">=18"},"main":"server.js","name":"3x-ui-oneclick-web","private":true,"scripts":{"start":"node server.js"},"version":"1.0.0"}
