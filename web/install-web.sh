@@ -37,5 +37,4 @@ sleep 1
 systemctl --no-pager -n 5 status 3x-ui-web || true
 echo
 echo "Web UI 已启动: http://127.0.0.1:$PORT"
-echo "ADMIN_TOKEN: $(cat "$DIR/web/.admin-token" 2>/dev/null || echo '看 journalctl -u 3x-ui-web')"
 echo "下一步: Cloudflare Tunnel 路由 你的域名 -> http://localhost:$PORT，再加 Access。"

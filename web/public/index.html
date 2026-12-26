@@ -29,9 +29,6 @@ button:active{transform:translateY(1px)}
 white-space:pre-wrap;border-radius:14px;border:1px solid var(--border);font-size:13px}
 </style></head><body>
 <header style="text-align:center;margin:8px 0 4px"><h1 style="margin:0;font-size:28px">3x-ui 一键搭建</h1><p style="color:var(--muted);margin:6px 0 0">填 SSH 和参数，远程部署到目标 VPS</p></header>
-<fieldset><legend>管理</legend>
-<label>ADMIN_TOKEN</label><input id="admin" type="password">
-</fieldset>
 <fieldset><legend>SSH（目标 VPS）</legend>
 <div class="row"><div><label>主机 IP/域名</label><input id="ssh_host"></div>
 <div><label>端口</label><input id="ssh_port" value="22"></div></div>
@@ -68,7 +65,7 @@ white-space:pre-wrap;border-radius:14px;border:1px solid var(--border);font-size
 <button id="go">开始部署</button>
 <h3>日志</h3><div id="log"></div>
 <script>
-const $=id=>document.getElementById(id);$("admin").value=localStorage.admin_token||"";
+const $=id=>document.getElementById(id);
 $("go").onclick=async()=>{
   const env={};
   for(const k of ["MODE","DOMAIN","PANEL_PORT","SUB_PORT","NODE_PORT","NODE_MODE","BASE_PATH","SUB_PATH","PANEL_USER","PANEL_PASS","WARP_MODE","ROUTING_MODE","XUI_SOURCE","REALITY_DEST","CF_API_TOKEN","ACCESS_EMAIL"]){
@@ -78,9 +75,9 @@ $("go").onclick=async()=>{
   if(subs[0])env.PANEL_SUB=subs[0]; if(subs[1])env.SUB_SUB=subs[1]; if(subs[2])env.NODE_SUB=subs[2];
   if($("RECONFIGURE").checked)env.RECONFIGURE="1";
   $("log").textContent="提交中…\n";
-  const base=(new URLSearchParams(location.search).get("api")||"").replace(/\/$/,"");localStorage.admin_token=$("admin").value;
+  const base=(new URLSearchParams(location.search).get("api")||"").replace(/\/$/,"");
   const r=await fetch(base+"/api/deploy",{method:"POST",
-    headers:{"Content-Type":"application/json","x-admin-token":$("admin").value},
+    headers:{"Content-Type":"application/json"},
     body:JSON.stringify({ssh:{host:$("ssh_host").value,port:$("ssh_port").value,
       username:$("ssh_user").value,password:$("ssh_pass").value,privateKey:$("ssh_key").value},env})});
   if((r.headers.get("content-type")||"").includes("text/plain")){
@@ -93,7 +90,7 @@ $("go").onclick=async()=>{
   }
   const j=await r.json();
   if(!r.ok){$("log").textContent="错误: "+(j.error||r.status);return;}
-  const resp=await fetch(base+"/api/jobs/"+j.jobId+"/log",{headers:{"x-admin-token":$("admin").value}});
+  const resp=await fetch(base+"/api/jobs/"+j.jobId+"/log");
   const reader=resp.body.getReader(),dec=new TextDecoder();let buf="";
   $("log").textContent="";
   while(true){const{done,value}=await reader.read();if(done)break;

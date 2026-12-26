@@ -1,6 +1,5 @@
 // 3x-ui 一键搭建 Worker 版：前端静态资源 + 后端 edgeport SSH 直接部署
-// 部署：wrangler secret put ADMIN_TOKEN && wrangler deploy
-// 建议再给 Worker 域名加 Cloudflare Access。
+// 部署：wrangler deploy。无管理密码，必须给 Worker 域名加 Cloudflare Access。
 import { connect } from "edgeport/ssh";
 
 const SCRIPT_URL =
@@ -20,9 +19,6 @@ export default {
     const url = new URL(req.url);
     if (url.pathname !== "/api/deploy" || req.method !== "POST") {
       return env.ASSETS.fetch(req);
-    }
-    if (!env.ADMIN_TOKEN || req.headers.get("x-admin-token") !== env.ADMIN_TOKEN) {
-      return Response.json({ error: "ADMIN_TOKEN 不对" }, { status: 401 });
     }
     let cfg;
     try { cfg = await req.json(); } catch {

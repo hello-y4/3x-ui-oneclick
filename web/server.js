@@ -1,5 +1,5 @@
 // 3x-ui 一键搭建 Web UI 后端：SSH 登录目标 VPS 执行 install-3x-ui-dual.sh
-// 安全：必须设置 ADMIN_TOKEN；默认只听 127.0.0.1，请放 Cloudflare Access / 反代后面，不要裸奔公网。
+// 安全：无管理密码，请放 Cloudflare Tunnel + Access 后面，不要裸奔公网。
 // SSH 密码/私钥、CF token 只在内存中使用，不落盘、不记日志。
 const http = require("http");
 const fs = require("fs");
@@ -9,24 +9,9 @@ const { Client } = require("ssh2");
 
 const PORT = Number(process.env.PORT || 8787);
 const HOST = process.env.HOST || "127.0.0.1";
-// ADMIN_TOKEN: 环境变量优先；没有就读/写 token 文件自动生成，重启不变
-const TOKEN_FILE = process.env.TOKEN_FILE || path.join(__dirname, ".admin-token");
-let ADMIN_TOKEN = process.env.ADMIN_TOKEN || "";
-if (!ADMIN_TOKEN) {
-  try { ADMIN_TOKEN = fs.readFileSync(TOKEN_FILE, "utf8").trim(); } catch {}
-  if (!ADMIN_TOKEN) {
-    ADMIN_TOKEN = crypto.randomBytes(24).toString("hex");
-    try { fs.writeFileSync(TOKEN_FILE, ADMIN_TOKEN, { mode: 0o600 }); } catch {}
-  }
-}
 const SCRIPT_URL =
   process.env.SCRIPT_URL ||
   "https://raw.githubusercontent.com/hello-y4/3x-ui-oneclick/main/install-3x-ui-dual.sh";
-if (ADMIN_TOKEN.length < 12) {
-  console.error("ADMIN_TOKEN 至少 12 位");
-  process.exit(1);
-}
-if (!process.env.ADMIN_TOKEN) console.log("ADMIN_TOKEN: " + ADMIN_TOKEN + "（存于 " + TOKEN_FILE + "）");
 
 const ALLOWED_ENV = [
   "MODE", "DOMAIN", "PANEL_SUB", "SUB_SUB", "NODE_SUB",
@@ -41,11 +26,6 @@ const jobs = new Map();
 function json(res, code, obj) {
   res.writeHead(code, { "Content-Type": "application/json; charset=utf-8" });
   res.end(JSON.stringify(obj));
-}
-function authed(req) {
-  const t = req.headers["x-admin-token"] || "";
-  return t.length === ADMIN_TOKEN.length &&
-    crypto.timingSafeEqual(Buffer.from(t), Buffer.from(ADMIN_TOKEN));
 }
 function shellQuote(v) {
   return "'" + String(v).replace(/'/g, "'\\''") + "'";
@@ -108,7 +88,7 @@ const server = http.createServer((req, res) => {
   const url = new URL(req.url, "http://x");
   // 前端可放 CF Pages 跨域调用（仍需 ADMIN_TOKEN）
   res.setHeader("Access-Control-Allow-Origin", "*");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type, x-admin-token");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
   if (req.method === "OPTIONS") { res.writeHead(204); return res.end(); }
   if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/index.html")) {
@@ -116,7 +96,6 @@ const server = http.createServer((req, res) => {
     return res.end(fs.readFileSync(path.join(__dirname, "public", "index.html")));
   }
   if (!url.pathname.startsWith("/api/")) return json(res, 404, { error: "not found" });
-  if (!authed(req)) return json(res, 401, { error: "ADMIN_TOKEN 不对" });
 
   if (req.method === "POST" && url.pathname === "/api/deploy") {
     let body = "";
