@@ -57,7 +57,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.15.0"
+SCRIPT_VERSION="2.16.0"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -508,7 +508,7 @@ if [[ -z "$DOMAIN" ]]; then
     warn "IP 直连没有域名，Tunnel 用不了，自动切换纯 3x-ui 版"
     MODE="pure"
   fi
-  log "IP 直连模式: $PUBLIC_IP（自签证书，浏览器会提示不安全）"
+  log "IP 直连模式: $PUBLIC_IP（自动申请 IP 证书，失败回退自签）"
 else
   [[ "$DOMAIN" =~ ^[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]] || die "域名格式不对: $DOMAIN"
 fi
@@ -671,7 +671,7 @@ cat <<EOF
 路由    $ROUTING_MODE（完整 10 条 + Clash 订阅分流）
 版本    3x-ui $XUI_VERSION（来源 $([[ "$XUI_SOURCE" == mirror ]] && echo "本地仓库" || echo "官方")）
 Tunnel  $([[ "$MODE" == pure ]] && echo "不装" || ([[ -n "${TUNNEL_TOKEN:-}" || -n "${CF_ACCOUNT_ID:-}" ]] && echo "自动安装 cloudflared 服务" || echo "跳过，稍后手动装"))
-证书    $([[ "$IP_MODE" == 1 ]] && echo "IP 自签证书" || ([[ -n "${CF_API_TOKEN:-}" ]] && echo "acme.sh DNS 验证签通配证书 + 自动建 A 记录" || echo "不自动签发"))
+证书    $([[ "$IP_MODE" == 1 ]] && echo "LE IP 证书（80 验证，失败回退自签）" || ([[ -n "${CF_API_TOKEN:-}" ]] && echo "acme.sh DNS 验证签通配证书 + 自动建 A 记录" || echo "不自动签发"))
 Tunnel自动化 $([[ "$MODE" == tunnel && -n "${CF_ACCOUNT_ID:-}" ]] && echo "建 Tunnel+路由+CNAME+Access（$ACCESS_EMAIL）" || echo "手动")
 防火墙  $([[ "${OPEN_ALL_PORTS:-1}" == 1 ]] && echo "开放本机全部端口（云安全组仍需控制台放行）" || echo "不动")
 ==========================================
@@ -727,7 +727,7 @@ log "系统更新并安装依赖"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -y
 if [[ "${DO_UPGRADE:-0}" == 1 && "${SKIP_UPGRADE:-0}" != 1 ]]; then apt-get upgrade -y -o Dpkg::Options::=--force-confold; fi
-apt-get install -y -o Dpkg::Options::=--force-confold curl wget tar jq python3 ca-certificates iproute2 openssl cron iptables
+apt-get install -y -o Dpkg::Options::=--force-confold curl wget tar jq python3 ca-certificates iproute2 openssl cron iptables socat
 systemctl enable --now cron >/dev/null 2>&1 || true
 
 # ---------- 开放本机全部端口 ----------
@@ -888,12 +888,32 @@ fi
 
 # ---------- 节点证书（acme.sh + DNS 验证 / IP 自签） ----------
 if [[ "$IP_MODE" == 1 ]]; then
-  log "生成 IP 自签证书（$PUBLIC_IP）"
   mkdir -p /etc/ssl/node
-  openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
-    -keyout /etc/ssl/node/key.pem -out /etc/ssl/node/fullchain.pem \
-    -subj "/CN=$PUBLIC_IP" -addext "subjectAltName=IP:$PUBLIC_IP" >/dev/null 2>&1 \
-    || die "自签证书生成失败（需要 openssl）"
+  _ip_cert_ok=0
+  log "申请 Lets Encrypt IP 证书（$PUBLIC_IP，shortlived 约 6 天，80 端口验证）"
+  if [[ ! -x /root/.acme.sh/acme.sh ]]; then
+    curl -fsSL https://get.acme.sh | sh -s "email=${ACME_EMAIL:-admin@$PUBLIC_IP}" || true
+  fi
+  if [[ -x /root/.acme.sh/acme.sh ]]; then
+    /root/.acme.sh/acme.sh --set-default-ca --server letsencrypt >/dev/null 2>&1 || true
+    if /root/.acme.sh/acme.sh --issue --server letsencrypt \
+         --certificate-profile shortlived --days 3 \
+         -d "$PUBLIC_IP" --standalone --keylength ec-256; then
+      /root/.acme.sh/acme.sh --install-cert -d "$PUBLIC_IP" --ecc \
+        --key-file /etc/ssl/node/key.pem \
+        --fullchain-file /etc/ssl/node/fullchain.pem \
+        --reloadcmd "systemctl restart x-ui || true" && _ip_cert_ok=1
+    fi
+  fi
+  if [[ "$_ip_cert_ok" == 1 ]]; then
+    log "IP 证书申请成功，acme.sh 每 3 天自动续期（续期需 80 端口可达）"
+  else
+    warn "IP 证书申请失败（多半是云安全组没放行 TCP 80），回退自签证书"
+    openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
+      -keyout /etc/ssl/node/key.pem -out /etc/ssl/node/fullchain.pem \
+      -subj "/CN=$PUBLIC_IP" -addext "subjectAltName=IP:$PUBLIC_IP" >/dev/null 2>&1 \
+      || die "自签证书生成失败（需要 openssl）"
+  fi
   chmod 600 /etc/ssl/node/key.pem
   chmod 644 /etc/ssl/node/fullchain.pem
 elif [[ -n "${CF_API_TOKEN:-}" ]]; then
