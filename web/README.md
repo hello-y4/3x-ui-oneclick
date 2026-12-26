@@ -13,7 +13,7 @@ SSH 密码/私钥、CF token 只在后端内存中使用，不落盘、不记日
 git clone https://github.com/hello-y4/3x-ui-oneclick.git
 cd 3x-ui-oneclick/web
 docker compose up -d
-docker logs 3x-ui-oneclick-web   # ADMIN_TOKEN 自动生成，看日志
+docker logs 3x-ui-oneclick-web   # ADMIN_TOKEN 自动生成并存文件，看日志，重启不变
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8787/   # 返回 200 正常
 ```
 
@@ -24,10 +24,10 @@ apt-get update && apt-get install -y nodejs npm git
 git clone https://github.com/hello-y4/3x-ui-oneclick.git
 cd 3x-ui-oneclick/web
 npm install
-node server.js   # ADMIN_TOKEN 自动生成并打印，记下来网页里填
+node server.js   # ADMIN_TOKEN 自动生成存 .admin-token 并打印，重启不变
 ```
 
-常驻运行（systemd），把 ADMIN_TOKEN 换成你定的长随机串：
+常驻运行（systemd），ADMIN_TOKEN 自动生成存文件：
 
 ```bash
 cat > /etc/systemd/system/3x-ui-web.service <<'EOF'
@@ -36,7 +36,6 @@ Description=3x-ui oneclick web
 After=network.target
 [Service]
 WorkingDirectory=/root/3x-ui-oneclick/web
-Environment=ADMIN_TOKEN=换成你的长随机串
 ExecStart=/usr/bin/node server.js
 Restart=always
 [Install]
@@ -67,7 +66,7 @@ npx wrangler deploy
 
 ## ADMIN_TOKEN 是什么
 
-这个 Web UI 的管理密码。VPS 版不设置就自动生成并打印到日志（Docker 看 `docker logs`）；也可以自己定长随机串（至少 12 位）通过环境变量设置。网页里填同一个，不对就拒绝部署。
+这个 Web UI 的管理密码。VPS 版不设置就自动生成、存文件、打印到日志（Docker 看 `docker logs`），重启不变；也可以自己定长随机串（至少 12 位）通过环境变量设置。网页里填同一个，不对就拒绝部署。
 
 ## 使用
 

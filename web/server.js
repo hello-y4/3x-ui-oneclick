@@ -9,7 +9,16 @@ const { Client } = require("ssh2");
 
 const PORT = Number(process.env.PORT || 8787);
 const HOST = process.env.HOST || "127.0.0.1";
-const ADMIN_TOKEN = process.env.ADMIN_TOKEN || crypto.randomBytes(24).toString("hex");
+// ADMIN_TOKEN: 环境变量优先；没有就读/写 token 文件自动生成，重启不变
+const TOKEN_FILE = process.env.TOKEN_FILE || path.join(__dirname, ".admin-token");
+let ADMIN_TOKEN = process.env.ADMIN_TOKEN || "";
+if (!ADMIN_TOKEN) {
+  try { ADMIN_TOKEN = fs.readFileSync(TOKEN_FILE, "utf8").trim(); } catch {}
+  if (!ADMIN_TOKEN) {
+    ADMIN_TOKEN = crypto.randomBytes(24).toString("hex");
+    try { fs.writeFileSync(TOKEN_FILE, ADMIN_TOKEN, { mode: 0o600 }); } catch {}
+  }
+}
 const SCRIPT_URL =
   process.env.SCRIPT_URL ||
   "https://raw.githubusercontent.com/hello-y4/3x-ui-oneclick/main/install-3x-ui-dual.sh";
@@ -17,7 +26,7 @@ if (ADMIN_TOKEN.length < 12) {
   console.error("ADMIN_TOKEN 至少 12 位");
   process.exit(1);
 }
-if (!process.env.ADMIN_TOKEN) console.log("ADMIN_TOKEN 已自动生成: " + ADMIN_TOKEN);
+if (!process.env.ADMIN_TOKEN) console.log("ADMIN_TOKEN: " + ADMIN_TOKEN + "（存于 " + TOKEN_FILE + "）");
 
 const ALLOWED_ENV = [
   "MODE", "DOMAIN", "PANEL_SUB", "SUB_SUB", "NODE_SUB",

@@ -4,6 +4,9 @@ services:
     container_name: 3x-ui-oneclick-web
     restart: unless-stopped
     environment:
-      # ADMIN_TOKEN: "不填则自动生成，看 docker logs"
+      TOKEN_FILE: /app/data/.admin-token
+      # ADMIN_TOKEN: "不填则自动生成并存文件，看 docker logs"
     ports:
       - "127.0.0.1:8787:8787"
+    volumes:
+      - ./data:/app/data
