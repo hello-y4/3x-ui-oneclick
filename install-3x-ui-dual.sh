@@ -37,6 +37,8 @@
 #   REALITY_SNI     默认跟随 REALITY_DEST 的域名，可单独自定义
 #   ROUTING_MODE    full | none，默认 full
 #   XUI_VERSION     默认 latest，可填 v3.13.0（warp-masque 需 >= v3.10.0）
+#   XUI_MIRROR      安装包镜像仓库，默认 hello-y4/3x-ui-oneclick 的 Release
+#                   附件，拉不到自动回退官方；设 none 只用官方
 #   TUNNEL_TOKEN    仅 Tunnel 版，Cloudflare Tunnel token（可跳过）
 #   CF_API_TOKEN    Cloudflare API token（可跳过）。权限：Zone Read + DNS Edit；
 #                   Tunnel 版再给 Account 级 Cloudflare Tunnel Edit +
@@ -55,7 +57,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.8.1"
+SCRIPT_VERSION="2.9.0"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -876,16 +878,45 @@ if [[ -n "${CF_API_TOKEN:-}" ]]; then
 fi
 
 # ---------- 安装 3x-ui（官方 release 包，手动安装方式） ----------
+XUI_MIRROR="${XUI_MIRROR:-hello-y4/3x-ui-oneclick}"
 if [[ "$XUI_VERSION" == latest ]]; then
-  XUI_VERSION="$(curl -fsSL https://api.github.com/repos/MHSanaei/3x-ui/releases/latest \
-    | jq -r '.tag_name')"
-  [[ -n "$XUI_VERSION" && "$XUI_VERSION" != null ]] || die "获取 3x-ui 最新版本失败"
+  XUI_VERSION="$(curl -fsSL --max-time 15 https://api.github.com/repos/MHSanaei/3x-ui/releases/latest \
+    | jq -r '.tag_name // empty' 2>/dev/null || true)"
+  if [[ -z "$XUI_VERSION" ]]; then
+    [[ "$XUI_MIRROR" != none ]] || die "获取 3x-ui 最新版本失败"
+    warn "官方版本查询失败，改用镜像仓库最新 Release"
+    XUI_VERSION="latest"
+  fi
 fi
 log "安装 3x-ui $XUI_VERSION ($XUI_ARCH)"
-curl -fL --retry 3 -o "$TMPDIR_WORK/x-ui.tar.gz" \
-  "https://github.com/MHSanaei/3x-ui/releases/download/$XUI_VERSION/x-ui-linux-$XUI_ARCH.tar.gz"
-if curl -fsSL --max-time 15 -o "$TMPDIR_WORK/x-ui.tar.gz.sha256" \
-     "https://github.com/MHSanaei/3x-ui/releases/download/$XUI_VERSION/x-ui-linux-$XUI_ARCH.tar.gz.sha256" 2>/dev/null; then
+_xui_pkg="x-ui-linux-$XUI_ARCH.tar.gz"
+_xui_got=0
+if [[ "$XUI_MIRROR" != none ]]; then
+  if [[ "$XUI_VERSION" == latest ]]; then
+    _mirror_url="https://github.com/$XUI_MIRROR/releases/latest/download/$_xui_pkg"
+  else
+    _mirror_url="https://github.com/$XUI_MIRROR/releases/download/$XUI_VERSION/$_xui_pkg"
+  fi
+  if curl -fL --retry 2 --max-time 300 -o "$TMPDIR_WORK/x-ui.tar.gz" "$_mirror_url" 2>/dev/null; then
+    _xui_got=1; log "安装包来自镜像仓库 $XUI_MIRROR"
+  else
+    warn "镜像仓库拉取失败，回退官方"
+  fi
+fi
+if [[ "$_xui_got" == 0 ]]; then
+  [[ "$XUI_VERSION" != latest ]] || die "官方与镜像都拉不到安装包"
+  curl -fL --retry 3 -o "$TMPDIR_WORK/x-ui.tar.gz" \
+    "https://github.com/MHSanaei/3x-ui/releases/download/$XUI_VERSION/$_xui_pkg"
+fi
+_sha_ok=0
+for _sha_base in \
+  ${XUI_MIRROR:+https://github.com/$XUI_MIRROR/releases/download/$XUI_VERSION} \
+  "https://github.com/MHSanaei/3x-ui/releases/download/$XUI_VERSION"; do
+  [[ "$_sha_base" == *"/none/"* ]] && continue
+  if curl -fsSL --max-time 15 -o "$TMPDIR_WORK/x-ui.tar.gz.sha256" \
+       "$_sha_base/$_xui_pkg.sha256" 2>/dev/null; then _sha_ok=1; break; fi
+done
+if [[ "$_sha_ok" == 1 ]]; then
   (cd "$TMPDIR_WORK" && sha256sum -c x-ui.tar.gz.sha256 >/dev/null) \
     || die "3x-ui 安装包校验和不匹配，已停止"
   log "安装包校验和验证通过"
