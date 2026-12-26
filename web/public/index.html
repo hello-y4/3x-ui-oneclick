@@ -27,7 +27,17 @@ box-shadow:0 8px 20px var(--shadow)}
 button:active{transform:translateY(1px)}
 #log{background:#07231d;color:#cdeedd;padding:14px;height:380px;overflow:auto;
 white-space:pre-wrap;border-radius:14px;border:1px solid var(--border);font-size:13px}
+#login{max-width:380px;margin:12vh auto}
+#app{display:none}
 </style></head><body>
+<div id="login">
+<header style="text-align:center"><h1 style="margin:0;font-size:28px">3x-ui 一键搭建</h1>
+<p style="color:var(--muted)">请输入登录密码</p></header>
+<fieldset><label>密码</label><input id="login_pass" type="password">
+<p id="login_err" style="color:#c0392b;min-height:1.2em"></p>
+<button id="login_btn">登录</button></fieldset>
+</div>
+<div id="app">
 <header style="text-align:center;margin:8px 0 4px"><h1 style="margin:0;font-size:28px">3x-ui 一键搭建</h1><p style="color:var(--muted);margin:6px 0 0">填 SSH 和参数，远程部署到目标 VPS</p></header>
 <fieldset><legend>SSH（目标 VPS）</legend>
 <div class="row"><div><label>主机 IP/域名</label><input id="ssh_host"></div>
@@ -63,9 +73,22 @@ white-space:pre-wrap;border-radius:14px;border:1px solid var(--border);font-size
 <label><input type="checkbox" id="RECONFIGURE" style="width:auto"> 已有安装，重新配置（RECONFIGURE=1）</label>
 </fieldset>
 <button id="go">开始部署</button>
-<h3>日志</h3><div id="log"></div>
+<h3>日志</h3><div id="log"></div></div>
 <script>
 const $=id=>document.getElementById(id);
+const base=(new URLSearchParams(location.search).get("api")||"").replace(/\/$/,"");
+let token=localStorage.login_token||"";
+async function tryLogin(pw){
+  const r=await fetch(base+"/api/login",{method:"POST",headers:{"x-admin-token":pw}});
+  if(r.ok){token=pw;localStorage.login_token=pw;
+    $("login").style.display="none";$("app").style.display="block";return true;}
+  return false;
+}
+$("login_btn").onclick=async()=>{
+  if(!await tryLogin($("login_pass").value)) $("login_err").textContent="密码不对";
+};
+$("login_pass").onkeydown=e=>{if(e.key==="Enter")$("login_btn").click();};
+if(token) tryLogin(token);
 $("go").onclick=async()=>{
   const env={};
   for(const k of ["MODE","DOMAIN","PANEL_PORT","SUB_PORT","NODE_PORT","NODE_MODE","BASE_PATH","SUB_PATH","PANEL_USER","PANEL_PASS","WARP_MODE","ROUTING_MODE","XUI_SOURCE","REALITY_DEST","CF_API_TOKEN","ACCESS_EMAIL"]){
@@ -75,9 +98,8 @@ $("go").onclick=async()=>{
   if(subs[0])env.PANEL_SUB=subs[0]; if(subs[1])env.SUB_SUB=subs[1]; if(subs[2])env.NODE_SUB=subs[2];
   if($("RECONFIGURE").checked)env.RECONFIGURE="1";
   $("log").textContent="提交中…\n";
-  const base=(new URLSearchParams(location.search).get("api")||"").replace(/\/$/,"");
   const r=await fetch(base+"/api/deploy",{method:"POST",
-    headers:{"Content-Type":"application/json"},
+    headers:{"Content-Type":"application/json","x-admin-token":token},
     body:JSON.stringify({ssh:{host:$("ssh_host").value,port:$("ssh_port").value,
       username:$("ssh_user").value,password:$("ssh_pass").value,privateKey:$("ssh_key").value},env})});
   if((r.headers.get("content-type")||"").includes("text/plain")){
@@ -90,7 +112,7 @@ $("go").onclick=async()=>{
   }
   const j=await r.json();
   if(!r.ok){$("log").textContent="错误: "+(j.error||r.status);return;}
-  const resp=await fetch(base+"/api/jobs/"+j.jobId+"/log");
+  const resp=await fetch(base+"/api/jobs/"+j.jobId+"/log",{headers:{"x-admin-token":token}});
   const reader=resp.body.getReader(),dec=new TextDecoder();let buf="";
   $("log").textContent="";
   while(true){const{done,value}=await reader.read();if(done)break;

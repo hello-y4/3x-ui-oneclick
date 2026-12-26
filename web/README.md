@@ -19,7 +19,7 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8787/   # 返回 200 �
 ## 二、VPS 部署（不用 Docker，一键脚本）
 
 ```bash
-PORT=8443 bash <(curl -fsSL https://raw.githubusercontent.com/hello-y4/3x-ui-oneclick/main/web/install-web.sh)
+PORT=8443 LOGIN_PASSWORD=你的密码 bash <(curl -fsSL https://raw.githubusercontent.com/hello-y4/3x-ui-oneclick/main/web/install-web.sh)
 ```
 
 自动装 Node、拉仓库、装依赖、建 systemd 服务并启动。PORT 不填默认 8443。

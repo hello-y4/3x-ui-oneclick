@@ -1,5 +1,5 @@
 // 3x-ui 一键搭建 Web UI 后端：SSH 登录目标 VPS 执行 install-3x-ui-dual.sh
-// 安全：无管理密码，请放 Cloudflare Tunnel + Access 后面，不要裸奔公网。
+// 安全：登录密码自定义（LOGIN_PASSWORD 环境变量），不设置则自动生成存 .admin-token。
 // SSH 密码/私钥、CF token 只在内存中使用，不落盘、不记日志。
 const http = require("http");
 const fs = require("fs");
@@ -9,6 +9,16 @@ const { Client } = require("ssh2");
 
 const PORT = Number(process.env.PORT || 8787);
 const HOST = process.env.HOST || "127.0.0.1";
+// 登录密码：LOGIN_PASSWORD 环境变量自定义；没有就读/写 token 文件自动生成，重启不变
+const TOKEN_FILE = process.env.TOKEN_FILE || path.join(__dirname, ".admin-token");
+let LOGIN_PASSWORD = process.env.LOGIN_PASSWORD || process.env.ADMIN_TOKEN || "";
+if (!LOGIN_PASSWORD) {
+  try { LOGIN_PASSWORD = fs.readFileSync(TOKEN_FILE, "utf8").trim(); } catch {}
+  if (!LOGIN_PASSWORD) {
+    LOGIN_PASSWORD = crypto.randomBytes(24).toString("hex");
+    try { fs.writeFileSync(TOKEN_FILE, LOGIN_PASSWORD, { mode: 0o600 }); } catch {}
+  }
+}
 const SCRIPT_URL =
   process.env.SCRIPT_URL ||
   "https://raw.githubusercontent.com/hello-y4/3x-ui-oneclick/main/install-3x-ui-dual.sh";
@@ -26,6 +36,11 @@ const jobs = new Map();
 function json(res, code, obj) {
   res.writeHead(code, { "Content-Type": "application/json; charset=utf-8" });
   res.end(JSON.stringify(obj));
+}
+function authed(req) {
+  const t = req.headers["x-admin-token"] || "";
+  return t.length === LOGIN_PASSWORD.length &&
+    crypto.timingSafeEqual(Buffer.from(t), Buffer.from(LOGIN_PASSWORD));
 }
 function shellQuote(v) {
   return "'" + String(v).replace(/'/g, "'\\''") + "'";
@@ -88,7 +103,7 @@ const server = http.createServer((req, res) => {
   const url = new URL(req.url, "http://x");
   // 前端可放 CF Pages 跨域调用（仍需 ADMIN_TOKEN）
   res.setHeader("Access-Control-Allow-Origin", "*");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, x-admin-token");
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
   if (req.method === "OPTIONS") { res.writeHead(204); return res.end(); }
   if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/index.html")) {
@@ -96,6 +111,11 @@ const server = http.createServer((req, res) => {
     return res.end(fs.readFileSync(path.join(__dirname, "public", "index.html")));
   }
   if (!url.pathname.startsWith("/api/")) return json(res, 404, { error: "not found" });
+  if (req.method === "POST" && url.pathname === "/api/login") {
+    return authed(req) ? json(res, 200, { ok: true })
+                       : json(res, 401, { error: "密码不对" });
+  }
+  if (!authed(req)) return json(res, 401, { error: "请先登录" });
 
   if (req.method === "POST" && url.pathname === "/api/deploy") {
     let body = "";
@@ -127,5 +147,7 @@ const server = http.createServer((req, res) => {
   }
   json(res, 404, { error: "not found" });
 });
-server.listen(PORT, HOST, () =>
-  console.log(`3x-ui Web UI: http://${HOST}:${PORT}（请放 Access/反代后面）`));
+server.listen(PORT, HOST, () => {
+  console.log(`3x-ui Web UI: http://${HOST}:${PORT}`);
+  console.log("登录密码: " + LOGIN_PASSWORD);
+});
