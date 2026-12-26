@@ -1,5 +1,5 @@
 // 3x-ui 一键搭建 Worker 版：前端静态资源 + 后端 edgeport SSH 直接部署
-// 部署：wrangler deploy。无管理密码，必须给 Worker 域名加 Cloudflare Access。
+// 部署：wrangler deploy。主页开放 SSH 部署（与 VPS 版一致），无后台。
 import { connect } from "edgeport/ssh";
 
 const SCRIPT_URL =

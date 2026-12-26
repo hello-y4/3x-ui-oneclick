@@ -22,7 +22,7 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8787/   # 返回 200 �
 PORT=8443 bash <(curl -fsSL https://raw.githubusercontent.com/hello-y4/3x-ui-oneclick/main/web/install-web.sh)
 ```
 
-自动装 Node、拉仓库、装依赖、建 systemd 服务并启动。PORT 不填默认 8443，首次打开页面设置登录密码（至少 8 位，或不用密码），之后浏览器记住。
+自动装 Node、拉仓库、装依赖、建 systemd 服务并启动。PORT 不填默认 8443。主页开放 SSH 部署；后台 `/admin` 首次设置密码（至少 8 位），密码哈希存、设置加密存，后台管密码/端口/脚本地址/Pages 放行域名。已有 `/etc/ssl/node` 域名证书时自动 HTTPS。
 
 手动版：
 
@@ -60,19 +60,18 @@ VPS 版暴露：Cloudflare Tunnel 加路由 你的域名 → `http://localhost:8
 ```bash
 cd web/worker
 npm install
-npx wrangler secret put LOGIN_PASSWORD
 npx wrangler deploy
 ```
 
-建议给 Worker 域名再加 Cloudflare Access。Workers 免费版 CPU 时间有限，部署中途被限就改用 VPS 版。
+Worker 版无后台，主页开放部署。Workers 免费版 CPU 时间有限，部署中途被限就改用 VPS 版。
 
 ## 四、CF Pages 前端 + VPS 后端（可选）
 
 前端 `public/index.html` 放 Cloudflare Pages，后端按上面一/二部署在 VPS 并经 Tunnel 暴露。
-打开 Pages 页面时网址带 `?api=https://后端域名`。
+打开 Pages 页面时网址带 `?api=https://后端域名`，并在后端 `/admin` 填 Pages 域名放行跨域（留空只同源）。
 
 
 ## 使用
 
-打开页面先用自定义密码登录（浏览器记住），再填目标 VPS 的 SSH（主机/端口/用户/密码或私钥）和搭建参数，点「开始部署」看日志。
+打开主页填目标 VPS 的 SSH（主机/端口/用户/密码或私钥）和搭建参数，点「开始部署」看日志。
 参数以环境变量传给脚本（`ASSUME_YES=1` 无人值守），脚本从 GitHub 拉最新版。

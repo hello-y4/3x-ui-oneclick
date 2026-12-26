@@ -1,5 +1,5 @@
 // 3x-ui 一键搭建 Web UI 后端：SSH 登录目标 VPS 执行 install-3x-ui-dual.sh
-// 安全：登录密码自定义（LOGIN_PASSWORD 环境变量），不设置则自动生成存 .admin-token。
+// 主页开放 SSH 部署；后台 /admin 密码哈希存，设置加密存。
 // SSH 密码/私钥、CF token 只在内存中使用，不落盘、不记日志。
 const http = require("http");
 const https = require("https");
@@ -95,13 +95,27 @@ function authed(req) {
   const calc = crypto.scryptSync(t, salt, 32);
   return crypto.timingSafeEqual(calc, Buffer.from(hash, "hex"));
 }
+const loginFails = new Map();  // ip -> {n, until}
+function loginLimited(req) {
+  const ip = req.socket.remoteAddress || "";
+  const rec = loginFails.get(ip);
+  return rec && rec.until > Date.now();
+}
+function loginFailed(req) {
+  const ip = req.socket.remoteAddress || "";
+  const rec = loginFails.get(ip) || { n: 0, until: 0 };
+  rec.n++;
+  if (rec.n >= 5) { rec.until = Date.now() + 10 * 60 * 1000; rec.n = 0; }
+  loginFails.set(ip, rec);
+}
 function shellQuote(v) {
   return "'" + String(v).replace(/'/g, "'\\''") + "'";
 }
 
 function startJob(cfg) {
   const id = crypto.randomUUID();
-  const job = { id, status: "running", log: "", clients: new Set() };
+  const job = { id, host: cfg.ssh.host, token: crypto.randomBytes(16).toString("hex"),
+                status: "running", log: "", clients: new Set() };
   jobs.set(id, job);
   const emit = (text) => {
     job.log += text;
@@ -150,7 +164,7 @@ function startJob(cfg) {
     privateKey: cfg.ssh.privateKey || undefined,
     readyTimeout: 20000,
   });
-  return id;
+  return job;
 }
 
 const handler = (req, res) => {
@@ -192,8 +206,10 @@ const handler = (req, res) => {
     return;
   }
   if (req.method === "POST" && url.pathname === "/api/login") {
-    return authed(req) ? json(res, 200, { ok: true })
-                       : json(res, 401, { error: "密码不对" });
+    if (loginLimited(req)) return json(res, 429, { error: "尝试过多，10 分钟后再试" });
+    if (authed(req)) return json(res, 200, { ok: true });
+    loginFailed(req);
+    return json(res, 401, { error: "密码不对" });
   }
   const adminOnly = ["/api/settings", "/api/password", "/api/restart"];
   if (adminOnly.includes(url.pathname) && !authed(req)) {
@@ -248,7 +264,13 @@ const handler = (req, res) => {
       if (!cfg.ssh || !cfg.ssh.host || (!cfg.ssh.password && !cfg.ssh.privateKey)) {
         return json(res, 400, { error: "SSH 主机和密码/私钥必填" });
       }
-      json(res, 200, { jobId: startJob(cfg) });
+      for (const j of jobs.values()) {
+        if (j.host === cfg.ssh.host && j.status === "running") {
+          return json(res, 409, { error: "该主机正在部署中" });
+        }
+      }
+      const job = startJob(cfg);
+      json(res, 200, { jobId: job.id, jobToken: job.token });
     });
     return;
   }
@@ -256,6 +278,9 @@ const handler = (req, res) => {
   if (req.method === "GET" && m) {
     const job = jobs.get(m[1]);
     if (!job) return json(res, 404, { error: "任务不存在或已过期" });
+    if (url.searchParams.get("t") !== job.token) {
+      return json(res, 401, { error: "日志令牌不对" });
+    }
     res.writeHead(200, {
       "Content-Type": "text/event-stream",
       "Cache-Control": "no-cache",
