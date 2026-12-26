@@ -49,33 +49,13 @@ button.ghost{background:var(--mint-100);color:var(--ink);margin-top:10px}
 <fieldset><legend>脚本</legend>
 <label>搭建脚本地址（空=官方仓库默认）</label><input id="scriptUrl" placeholder="https://raw.githubusercontent.com/hello-y4/3x-ui-oneclick/main/install-3x-ui-dual.sh">
 </fieldset>
-<fieldset><legend>默认搭建参数</legend>
-<div class="row"><div><label>模式</label><select id="MODE">
-<option value="">不预设</option><option value="pure">1 纯 3x-ui 版</option><option value="tunnel">2 3x-ui + Tunnel 版</option></select></div>
-<div><label>域名</label><input id="DOMAIN"></div></div>
-<div class="row"><div><label>面板端口</label><input id="PANEL_PORT"></div>
-<div><label>订阅端口</label><input id="SUB_PORT"></div></div>
-<div class="row"><div><label>节点端口</label><input id="NODE_PORT"></div>
-<div><label>节点</label><select id="NODE_MODE">
-<option value="">不预设</option><option value="both">全选 XHTTP+Hy2</option><option value="xhttp">单一 XHTTP+REALITY</option>
-<option value="hy2">单一 Hysteria2</option><option value="none">不建节点</option></select></div></div>
-<div class="row"><div><label>订阅路径</label><input id="SUB_PATH"></div>
-<div><label>出口</label><select id="WARP_MODE">
-<option value="">不预设</option><option value="warp-masque">warp-masque</option><option value="direct">直连</option></select></div></div>
-<div class="row"><div><label>服务端路由</label><select id="ROUTING_MODE">
-<option value="">不预设</option><option value="full">完整写入</option><option value="none">不写</option></select></div>
-<div><label>版本</label><select id="XUI_SOURCE">
-<option value="">不预设</option><option value="official">官方最新</option><option value="mirror">本地仓库现有</option></select></div></div>
-<label>REALITY 目标</label><input id="REALITY_DEST">
-<label>Access 邮箱</label><input id="ACCESS_EMAIL">
-</fieldset>
 <button id="save">保存设置</button>
 <p id="msg"></p>
 </div>
 <script>
 const $=id=>document.getElementById(id);
 let token=localStorage.login_token||"";
-const FIELDS=["MODE","DOMAIN","PANEL_PORT","SUB_PORT","NODE_PORT","NODE_MODE","SUB_PATH","WARP_MODE","ROUTING_MODE","XUI_SOURCE","REALITY_DEST","ACCESS_EMAIL"];
+const FIELDS=[];
 async function enter(){
   $("login").style.display="none";$("app").style.display="block";
   const st=await (await fetch("/api/settings",{headers:{"x-admin-token":token}})).json();
