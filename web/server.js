@@ -201,7 +201,7 @@ const handler = (req, res) => {
     res.setHeader("Access-Control-Allow-Origin", origin);
   }
   res.setHeader("Access-Control-Allow-Headers", "Content-Type, x-admin-token");
-  res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+  res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
   if (req.method === "OPTIONS") { res.writeHead(204); return res.end(); }
   if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/index.html")) {
     res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
@@ -331,6 +331,11 @@ const handler = (req, res) => {
       json(res, 200, { jobId: job.id, jobToken: job.token });
     });
     return;
+  }
+  if (req.method === "DELETE" && url.pathname === "/api/jobs") {
+    for (const [id, j] of jobs) if (j.status !== "running") jobs.delete(id);
+    try { fs.unlinkSync(JOBS_FILE); } catch {}
+    return json(res, 200, { ok: true });
   }
   if (req.method === "GET" && url.pathname === "/api/jobs") {
     return json(res, 200, [...jobs.values()].map((j) => ({

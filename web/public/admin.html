@@ -52,9 +52,10 @@ button.ghost{background:var(--mint-100);color:var(--ink);margin-top:10px}
 </fieldset>
 <fieldset><legend>部署日志</legend>
 <label style="margin-bottom:10px"><input type="checkbox" id="saveLogs" style="width:auto;height:auto"> 持久保存部署记录（加密存，重启不丢；不勾不保存）</label>
-<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px">
+<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin-bottom:10px">
 <button id="load_logs" class="ghost" style="margin:0">刷新日志</button>
-<button id="copy_logs" class="ghost" style="margin:0">复制日志</button></div>
+<button id="copy_logs" class="ghost" style="margin:0">复制日志</button>
+<button id="clear_logs" class="ghost" style="margin:0">清除记录</button></div>
 <div id="logs" style="background:#07231d;color:#cdeedd;padding:14px;height:380px;overflow:auto;white-space:pre-wrap;border-radius:14px;font-size:13px">点刷新日志查看</div>
 </fieldset>
 <button id="save">保存设置</button>
@@ -122,6 +123,10 @@ $("load_logs").onclick=async()=>{
     ? list.map(j=>"== "+j.host+" ["+j.status+"] ==\n"+j.log).join("\n")
     : "暂无部署记录";
   $("logs").scrollTop=$("logs").scrollHeight;
+};
+$("clear_logs").onclick=async()=>{
+  await fetch("/api/jobs",{method:"DELETE",headers:{"x-admin-token":token}});
+  $("logs").textContent="已清除";
 };
 $("copy_logs").onclick=async()=>{
   await navigator.clipboard.writeText($("logs").textContent);
