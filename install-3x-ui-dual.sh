@@ -56,7 +56,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.27.0"
+SCRIPT_VERSION="2.27.1"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -672,20 +672,28 @@ if [[ "$IP_MODE" == 0 ]]; then
   fi
 fi
 if [[ -n "${CF_API_TOKEN:-}" ]]; then
+  # Zone ID 与 Account ID 都从 zones 查询自动取，不交互询问
+  _zone_resp="$(curl -fsSL --max-time 15 \
+    -H "Authorization: Bearer $CF_API_TOKEN" \
+    "https://api.cloudflare.com/client/v4/zones?name=$DOMAIN" || true)"
   if [[ -z "${CF_ZONE_ID:-}" ]]; then
-    CF_ZONE_ID="$(curl -fsSL --max-time 15 \
-      -H "Authorization: Bearer $CF_API_TOKEN" \
-      "https://api.cloudflare.com/client/v4/zones?name=$DOMAIN" \
+    CF_ZONE_ID="$(grep -o '"id"[[:space:]]*:[[:space:]]*"[a-f0-9]*"' <<<"$_zone_resp" \
+      | head -1 | cut -d'"' -f4 || true)"
+  fi
+  if [[ -z "${CF_ACCOUNT_ID:-}" ]]; then
+    CF_ACCOUNT_ID="$(grep -o '"account"[[:space:]]*:[[:space:]]*{[^}]*}' <<<"$_zone_resp" \
       | grep -o '"id"[[:space:]]*:[[:space:]]*"[a-f0-9]*"' | head -1 | cut -d'"' -f4 || true)"
-    [[ -n "$CF_ZONE_ID" ]] && log "Zone ID 自动查询: $CF_ZONE_ID"
   fi
   [[ -n "${CF_ZONE_ID:-}" ]] || die "查不到 Zone ID，检查 token 的 Zone Read 权限与域名"
-  if [[ "$MODE" == tunnel ]]; then
-    prompt CF_ACCOUNT_ID "Cloudflare Account ID（回车则 Tunnel/Access 手动）" ""
-    if [[ -n "${CF_ACCOUNT_ID:-}" ]]; then
-      prompt ACCESS_EMAIL "Access 允许的邮箱" ""
+  log "Zone ID 自动查询: $CF_ZONE_ID"
+  if [[ "$MODE" == tunnel && -n "${CF_ACCOUNT_ID:-}" ]]; then
+    log "Account ID 自动查询: $CF_ACCOUNT_ID"
+    prompt ACCESS_EMAIL "Access 允许的邮箱（回车则 Tunnel/Access 手动）" ""
+    if [[ -n "${ACCESS_EMAIL:-}" ]]; then
       [[ "$ACCESS_EMAIL" == *@* ]] || die "ACCESS_EMAIL 格式不对"
       prompt TUNNEL_NAME "Tunnel 名称" "3x-ui-$DOMAIN"
+    else
+      CF_ACCOUNT_ID=""
     fi
   fi
 fi
