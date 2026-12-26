@@ -57,7 +57,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.25.5"
+SCRIPT_VERSION="2.25.6"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -73,8 +73,10 @@ log()  { printf '\033[1;32m[+]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[!]\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31m[x]\033[0m %s\n' "$*" >&2; exit 1; }
 
-rand_alnum() { # $1=长度
-  LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c "$1"
+rand_alnum() { # $1=长度（不用 tr|head，避免 pipefail 下 SIGPIPE）
+  local chars="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789" out="" i
+  for ((i=0; i<$1; i++)); do out+="${chars:RANDOM%62:1}"; done
+  printf '%s' "$out"
 }
 rand_hex() { # $1=字节数
   od -An -N"$1" -tx1 /dev/urandom | tr -d ' \n'
