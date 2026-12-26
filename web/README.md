@@ -17,7 +17,15 @@ docker logs 3x-ui-oneclick-web   # ADMIN_TOKEN 自动生成并存文件，看日
 curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8787/   # 返回 200 正常
 ```
 
-## 二、VPS 部署（不用 Docker）
+## 二、VPS 部署（不用 Docker，一键脚本）
+
+```bash
+PORT=8443 bash <(curl -fsSL https://raw.githubusercontent.com/hello-y4/3x-ui-oneclick/main/web/install-web.sh)
+```
+
+自动装 Node、拉仓库、装依赖、建 systemd 服务并启动，结束打印 ADMIN_TOKEN。PORT 不填默认 8443。
+
+手动版：
 
 ```bash
 apt-get update && apt-get install -y nodejs npm git
