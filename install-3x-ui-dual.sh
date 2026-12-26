@@ -57,7 +57,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.17.0"
+SCRIPT_VERSION="2.17.1"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -604,10 +604,10 @@ prompt_yn() { # $1=变量名 $2=提示 $3=y时值 $4=n时值（回车=y）
   fi
   printf -v "$var" '%s' "$yval"
 }
-prompt_yn WARP_MODE "出口用 warp-masque（n=直连）" "warp-masque" "direct"
-prompt_yn ROUTING_MODE "写入完整服务端路由（n=不写）" "full" "none"
+prompt_yn WARP_MODE "出口 y=warp-masque / n=直连" "warp-masque" "direct"
+prompt_yn ROUTING_MODE "服务端路由 y=完整写入 / n=不写" "full" "none"
 prompt XUI_VERSION "3x-ui 版本" "latest"
-prompt_yn XUI_SOURCE "安装包用本地仓库（n=官方）" "mirror" "official"
+prompt_yn XUI_SOURCE "安装包来源 y=本地仓库 / n=官方" "mirror" "official"
 [[ "$IP_MODE" == 1 ]] || prompt ACME_EMAIL "acme.sh 邮箱" "admin@$DOMAIN"
 if [[ "$MODE" == tunnel ]]; then
   prompt_secret TUNNEL_TOKEN "Cloudflare Tunnel token"
