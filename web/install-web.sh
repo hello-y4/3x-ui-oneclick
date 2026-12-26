@@ -24,6 +24,7 @@ After=network.target
 [Service]
 WorkingDirectory=$DIR/web
 Environment=PORT=$PORT
+Environment=HOST=0.0.0.0
 ExecStart=/usr/bin/node server.js
 Restart=always
 [Install]
