@@ -57,7 +57,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.21.0"
+SCRIPT_VERSION="2.22.0"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -586,6 +586,10 @@ if [[ -z "${NODE_MODE:-}" && -t 0 ]]; then
   esac
 fi
 NODE_MODE="${NODE_MODE:-both}"
+prompt BASE_PATH "面板路径（自定义输入 / 回车随机生成）" ""
+BASE_PATH="${BASE_PATH#/}"; BASE_PATH="${BASE_PATH%/}"
+[[ -z "$BASE_PATH" || "$BASE_PATH" =~ ^[A-Za-z0-9_-]+$ ]] \
+  || die "面板路径只能是字母、数字、-、_"
 prompt REALITY_DEST "REALITY 目标（域名或 域名:端口）" "aws.amazon.com:443"
 [[ "$REALITY_DEST" == *:* ]] || REALITY_DEST="$REALITY_DEST:443"
 prompt REALITY_SNI "REALITY SNI" "${REALITY_DEST%:*}"
@@ -713,6 +717,7 @@ cat <<EOF
 ================ 搭建计划 ================
 模式    $([[ "$MODE" == tunnel ]] && echo "2) 3x-ui + Tunnel 版" || echo "1) 纯 3x-ui 版")
 面板    $PANEL_URL_PLAN
+路径    $([[ -n "${BASE_PATH:-}" ]] && echo "/$BASE_PATH/（自定义）" || echo "随机生成")
 订阅    $SUB_URL_PLAN
 节点    $NODE_HOST $([[ "$IP_MODE" == 1 ]] && echo "IP 直连" || echo "灰云直连")，模式 $NODE_MODE（TCP/UDP $NODE_PORT）
 出口    $([[ "$WARP_MODE" == warp-masque ]] && echo "warp-masque（注册 WARP 设备，兜底/STUN 走 WARP）" || echo "VPS 直连")
