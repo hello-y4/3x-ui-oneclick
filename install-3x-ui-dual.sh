@@ -27,7 +27,7 @@
 # 环境变量：
 #   MODE            pure | tunnel（不填则菜单选择）
 #   DOMAIN          根域名（必填）
-#   PANEL_SUB/SUB_SUB/NODE_SUB  面板/订阅/节点子域名前缀（必填，无默认值）
+#   PANEL_SUB/SUB_SUB/NODE_SUB  面板/订阅/节点子域名前缀（回车随机生成）
 #   PANEL_PORT/SUB_PORT/NODE_PORT  预设端口（给了就不再问）
 #   NODE_MODE       both | xhttp | hy2 | none，默认 both
 #   WARP_MODE       出口 warp-masque | direct（直连），默认 warp-masque
@@ -57,7 +57,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.13.0"
+SCRIPT_VERSION="2.14.0"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -498,13 +498,20 @@ prompt DOMAIN "根域名（如 example.com）" ""
 DOMAIN="${DOMAIN#https://}"; DOMAIN="${DOMAIN#http://}"; DOMAIN="${DOMAIN%/}"
 [[ "$DOMAIN" =~ ^[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]] || die "域名格式不对: $DOMAIN"
 
-prompt_sub_required() { # $1=变量名 $2=提示（无默认值，必填）
+prompt_sub_required() { # $1=变量名 $2=提示（自定义填，回车随机）
   local var="$1" text="$2" val=""
   if [[ -n "${!var:-}" ]]; then return; fi
-  [[ -t 0 ]] || die "必须提供 $var（环境变量或交互输入）"
-  while [[ -z "$val" ]]; do
-    read -r -p "$text（必填）: " val || true
-  done
+  if [[ -t 0 ]]; then
+    read -r -p "$text（自定义填，回车随机）: " val || true
+  fi
+  if [[ -z "$val" ]]; then
+    local _chars="abcdefghijklmnopqrstuvwxyz0123456789" _i
+    val=""
+    for _i in 1 2 3 4 5 6; do val+="${_chars:RANDOM%36:1}"; done
+    # 首字符不能是数字，避免纯数字标签
+    [[ "$val" =~ ^[0-9] ]] && val="a${val:1}"
+    echo "  -> 随机前缀: $val"
+  fi
   printf -v "$var" '%s' "$val"
 }
 prompt_sub_required PANEL_SUB "面板子域名前缀"
