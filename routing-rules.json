@@ -1,0 +1,91 @@
+[
+  {
+    "type": "field",
+    "enabled": true,
+    "comment": "API 放行",
+    "inboundTag": [
+      "api"
+    ],
+    "outboundTag": "api"
+  },
+  {
+    "type": "field",
+    "enabled": true,
+    "comment": "拦截53,853端口",
+    "ip": [
+      "geoip:cn"
+    ],
+    "port": "53,853",
+    "outboundTag": "blocked"
+  },
+  {
+    "type": "field",
+    "enabled": true,
+    "comment": "拦截国内DNS",
+    "domain": [
+      "geosite:category-httpdns-cn"
+    ],
+    "outboundTag": "blocked"
+  },
+  {
+    "type": "field",
+    "enabled": true,
+    "comment": "拦截私有 IP",
+    "ip": [
+      "geoip:private"
+    ],
+    "outboundTag": "blocked"
+  },
+  {
+    "type": "field",
+    "enabled": true,
+    "comment": "拦截广告",
+    "domain": [
+      "geosite:category-ads-all"
+    ],
+    "outboundTag": "blocked"
+  },
+  {
+    "type": "field",
+    "enabled": true,
+    "comment": "拦截 BT 下载",
+    "protocol": [
+      "bittorrent"
+    ],
+    "outboundTag": "blocked"
+  },
+  {
+    "type": "field",
+    "enabled": true,
+    "comment": "国内域名直连",
+    "domain": [
+      "geosite:cn",
+      "regexp:.*\\.cn$"
+    ],
+    "outboundTag": "direct"
+  },
+  {
+    "type": "field",
+    "enabled": true,
+    "comment": "国内IP直连",
+    "ip": [
+      "geoip:cn"
+    ],
+    "outboundTag": "direct"
+  },
+  {
+    "type": "field",
+    "enabled": true,
+    "comment": "语音/STUN 走 WARP",
+    "port": "3478,5349,19302-19309",
+    "network": "udp",
+    "outboundTag": "warp-masque"
+  },
+  {
+    "type": "field",
+    "enabled": true,
+    "comment": "兜底走 WARP",
+    "network": "tcp,udp",
+    "outboundTag": "warp-masque"
+  }
+]
