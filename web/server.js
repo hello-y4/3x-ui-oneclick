@@ -169,6 +169,9 @@ const handler = (req, res) => {
     return res.end(fs.readFileSync(path.join(__dirname, "public", "admin.html")));
   }
   if (!url.pathname.startsWith("/api/")) return json(res, 404, { error: "not found" });
+  if (req.method === "GET" && url.pathname === "/api/public-config") {
+    return json(res, 200, { apiBase: settings.apiBase || "" });
+  }
   if (req.method === "GET" && url.pathname === "/api/status") {
     return json(res, 200, { setup: SETUP_REQUIRED, auth: !!PASSWORD_HASH });
   }

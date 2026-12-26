@@ -68,7 +68,10 @@ white-space:pre-wrap;border-radius:14px;border:1px solid var(--border);font-size
 <h3>日志</h3><div id="log"></div>
 <script>
 const $=id=>document.getElementById(id);
-const base=(new URLSearchParams(location.search).get("api")||"").replace(/\/$/,"");
+let base=(new URLSearchParams(location.search).get("api")||"").replace(/\/$/,"");
+fetch(base+"/api/public-config").then(r=>r.json()).then(j=>{
+  if(!base&&j.apiBase) base=j.apiBase;
+}).catch(()=>{});
 $("go").onclick=async()=>{
   const env={};
   for(const k of ["MODE","DOMAIN","PANEL_PORT","SUB_PORT","NODE_PORT","NODE_MODE","BASE_PATH","SUB_PATH","PANEL_USER","PANEL_PASS","WARP_MODE","ROUTING_MODE","XUI_SOURCE","REALITY_DEST","CF_API_TOKEN","ACCESS_EMAIL"]){
