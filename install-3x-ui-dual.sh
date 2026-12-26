@@ -56,7 +56,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.26.6"
+SCRIPT_VERSION="2.26.7"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -898,29 +898,35 @@ if [[ "$MODE" == tunnel && -n "${CF_API_TOKEN:-}" && -n "${CF_ACCOUNT_ID:-}" ]];
       fi
     done
     # Access：策略 UI（Allow 本人邮箱）+ 面板应用；订阅域名不建
-    _policy_id="$(cf_api GET "/accounts/$CF_ACCOUNT_ID/access/policies" 2>/dev/null \
-      | jq -r '[.result[]? | select(.name == "UI")][0].id // empty' 2>/dev/null || true)"
+    _access_err=""
+    _resp="$(cf_api GET "/accounts/$CF_ACCOUNT_ID/access/policies" 2>/dev/null || true)"
+    _policy_id="$(jq -r '[.result[]? | select(.name == "UI")][0].id // empty' <<<"$_resp" 2>/dev/null || true)"
+    [[ -n "$_policy_id" ]] || _access_err="$(jq -c '.errors // empty' <<<"$_resp" 2>/dev/null || true)"
     if [[ -z "$_policy_id" ]]; then
       jq -n --arg email "$ACCESS_EMAIL" \
         '{name:"UI", decision:"allow", include:[{email:{email:$email}}]}' \
         >"$TMPDIR_WORK/policy.json"
-      _policy_id="$(cf_api POST "/accounts/$CF_ACCOUNT_ID/access/policies" \
-        "$TMPDIR_WORK/policy.json" 2>/dev/null | jq -r '.result.id // empty' 2>/dev/null || true)"
+      _resp="$(cf_api POST "/accounts/$CF_ACCOUNT_ID/access/policies" \
+        "$TMPDIR_WORK/policy.json" 2>/dev/null || true)"
+      _policy_id="$(jq -r '.result.id // empty' <<<"$_resp" 2>/dev/null || true)"
+      [[ -n "$_policy_id" ]] || _access_err="$(jq -c '.errors // .' <<<"$_resp" 2>/dev/null || true)"
     fi
-    _app_id="$(cf_api GET "/accounts/$CF_ACCOUNT_ID/access/apps" 2>/dev/null \
-      | jq -r --arg d "$PANEL_HOST" \
-          '[.result[]? | select(.domain == $d)][0].id // empty' 2>/dev/null || true)"
+    _resp="$(cf_api GET "/accounts/$CF_ACCOUNT_ID/access/apps" 2>/dev/null || true)"
+    _app_id="$(jq -r --arg d "$PANEL_HOST" \
+          '[.result[]? | select(.domain == $d)][0].id // empty' <<<"$_resp" 2>/dev/null || true)"
     if [[ -n "$_policy_id" && -z "$_app_id" ]]; then
       jq -n --arg name "3x-ui $DOMAIN" --arg domain "$PANEL_HOST" --arg pid "$_policy_id" \
         '{name:$name, domain:$domain, type:"self_hosted",
           session_duration:"24h", policies:[{id:$pid}]}' >"$TMPDIR_WORK/app.json"
-      _app_id="$(cf_api POST "/accounts/$CF_ACCOUNT_ID/access/apps" \
-        "$TMPDIR_WORK/app.json" 2>/dev/null | jq -r '.result.id // empty' 2>/dev/null || true)"
+      _resp="$(cf_api POST "/accounts/$CF_ACCOUNT_ID/access/apps" \
+        "$TMPDIR_WORK/app.json" 2>/dev/null || true)"
+      _app_id="$(jq -r '.result.id // empty' <<<"$_resp" 2>/dev/null || true)"
+      [[ -n "$_app_id" ]] || _access_err="$(jq -c '.errors // .' <<<"$_resp" 2>/dev/null || true)"
     fi
     if [[ -n "$_app_id" ]]; then
       log "Access 已建：$PANEL_HOST（策略 UI，仅 $ACCESS_EMAIL）；$SUB_HOST 不加 Access"
     else
-      warn "Access 创建失败（token 缺 Access: Apps and Policies Edit 权限？），稍后手动建"
+      warn "Access 创建失败，稍后手动建。Cloudflare 返回: ${_access_err:-未知}"
     fi
   fi
 fi
