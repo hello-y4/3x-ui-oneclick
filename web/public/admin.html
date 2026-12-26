@@ -40,7 +40,6 @@ button.ghost{background:var(--mint-100);color:var(--ink);margin-top:10px}
 <fieldset><legend>登录密码</legend>
 <label>新密码（至少 8 位）</label><input id="new_pass" type="password">
 <button id="save_pass" style="margin-top:12px">修改密码</button>
-<button id="clear_pass" class="ghost">不用密码</button>
 </fieldset>
 <fieldset><legend>服务</legend>
 <label>端口（改后保存并重启生效，空=8443/环境变量）</label><input id="port" type="number" placeholder="8443">
@@ -110,7 +109,6 @@ $("save_pass").onclick=()=>{
   if($("new_pass").value.length<8){$("msg").textContent="密码至少 8 位";return;}
   setPass($("new_pass").value);
 };
-$("clear_pass").onclick=()=>setPass("");
 $("restart").onclick=async()=>{
   await $("save").onclick();
   await fetch("/api/restart",{method:"POST",headers:{"x-admin-token":token}});
