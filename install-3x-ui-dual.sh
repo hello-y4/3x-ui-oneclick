@@ -57,7 +57,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.25.2"
+SCRIPT_VERSION="2.25.3"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -1155,10 +1155,32 @@ if [[ "$EXISTING" == 1 ]]; then
   systemctl stop x-ui || true
 fi
 rm -rf /usr/local/x-ui /usr/bin/x-ui
-chmod +x "$TMPDIR_WORK/x-ui/x-ui" "$TMPDIR_WORK/x-ui/x-ui.sh" \
+chmod +x "$TMPDIR_WORK/x-ui/x-ui" \
   "$TMPDIR_WORK"/x-ui/bin/xray-linux-* 2>/dev/null || true
-cp "$TMPDIR_WORK/x-ui/x-ui.sh" /usr/bin/x-ui
-cp -f "$TMPDIR_WORK/x-ui/x-ui.service" /etc/systemd/system/
+_sh="$(find "$TMPDIR_WORK" -maxdepth 3 -name 'x-ui.sh' | head -1)"
+if [[ -n "$_sh" ]]; then
+  chmod +x "$_sh"; cp "$_sh" /usr/bin/x-ui
+fi
+_svc="$(find "$TMPDIR_WORK" -maxdepth 3 -name 'x-ui.service' | head -1)"
+if [[ -n "$_svc" ]]; then
+  cp -f "$_svc" /etc/systemd/system/x-ui.service
+else
+  cat > /etc/systemd/system/x-ui.service <<'UNIT'
+[Unit]
+Description=x-ui Service
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/usr/local/x-ui
+ExecStart=/usr/local/x-ui/x-ui
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+fi
 mv "$TMPDIR_WORK/x-ui" /usr/local/
 mkdir -p /etc/x-ui
 systemctl daemon-reload
