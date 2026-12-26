@@ -57,7 +57,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.20.1"
+SCRIPT_VERSION="2.21.0"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -639,8 +639,15 @@ if [[ "$IP_MODE" == 0 ]]; then
   fi
 fi
 if [[ -n "${CF_API_TOKEN:-}" ]]; then
-  prompt CF_ZONE_ID "Cloudflare Zone ID" ""
-  [[ -n "${CF_ZONE_ID:-}" ]] || die "给了 CF_API_TOKEN 就必须给 CF_ZONE_ID"
+  prompt CF_ZONE_ID "Cloudflare Zone ID（回车自动查询）" ""
+  if [[ -z "${CF_ZONE_ID:-}" ]]; then
+    CF_ZONE_ID="$(curl -fsSL --max-time 15 \
+      -H "Authorization: Bearer $CF_API_TOKEN" \
+      "https://api.cloudflare.com/client/v4/zones?name=$DOMAIN" \
+      | grep -o '"id"[[:space:]]*:[[:space:]]*"[a-f0-9]*"' | head -1 | cut -d'"' -f4 || true)"
+    [[ -n "$CF_ZONE_ID" ]] && log "Zone ID 自动查询: $CF_ZONE_ID"
+  fi
+  [[ -n "${CF_ZONE_ID:-}" ]] || die "查不到 Zone ID，请手动填写（域名 Overview 页右侧 API 区域）"
   if [[ "$MODE" == tunnel ]]; then
     prompt CF_ACCOUNT_ID "Cloudflare Account ID（回车则 Tunnel/Access 手动）" ""
     if [[ -n "${CF_ACCOUNT_ID:-}" ]]; then
