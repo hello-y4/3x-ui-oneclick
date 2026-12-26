@@ -37,8 +37,9 @@
 #   REALITY_SNI     默认跟随 REALITY_DEST 的域名，可单独自定义
 #   ROUTING_MODE    full | none，默认 full
 #   XUI_VERSION     默认 latest，可填 v3.13.0（warp-masque 需 >= v3.10.0）
-#   XUI_MIRROR      安装包镜像仓库，默认 hello-y4/3x-ui-oneclick 的 Release
-#                   附件，拉不到自动回退官方；设 none 只用官方
+#   XUI_SOURCE      安装包来源 mirror(本地仓库) | official(官方)，默认 mirror
+#                   mirror 拉不到自动回退官方
+#   XUI_MIRROR      本地仓库，默认 hello-y4/3x-ui-oneclick
 #   TUNNEL_TOKEN    仅 Tunnel 版，Cloudflare Tunnel token（可跳过）
 #   CF_API_TOKEN    Cloudflare API token（可跳过）。权限：Zone Read + DNS Edit；
 #                   Tunnel 版再给 Account 级 Cloudflare Tunnel Edit +
@@ -57,7 +58,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.9.0"
+SCRIPT_VERSION="2.10.0"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -575,6 +576,7 @@ prompt REALITY_SNI "REALITY SNI" "${REALITY_DEST%:*}"
 prompt WARP_MODE "出口 warp-masque/直连(direct)" "warp-masque"
 prompt ROUTING_MODE "服务端路由 full/none" "full"
 prompt XUI_VERSION "3x-ui 版本" "latest"
+prompt XUI_SOURCE "安装包来源 mirror(本地仓库)/official(官方)" "mirror"
 prompt ACME_EMAIL "acme.sh 邮箱" "admin@$DOMAIN"
 if [[ "$MODE" == tunnel ]]; then
   prompt_secret TUNNEL_TOKEN "Cloudflare Tunnel token"
@@ -602,6 +604,11 @@ done
 case "${UDP443_MODE:-warp}" in warp|block) ;; *) die "UDP443_MODE 只能是 warp/block" ;; esac
 [[ "$XUI_VERSION" == latest || "$XUI_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
   || die "XUI_VERSION 格式应为 latest 或 vX.Y.Z"
+case "$XUI_SOURCE" in
+  mirror|本地仓库) XUI_SOURCE="mirror" ;;
+  official|官方) XUI_SOURCE="official" ;;
+  *) die "XUI_SOURCE 只能是 mirror/official" ;;
+esac
 PANEL_HOST="$PANEL_SUB.$DOMAIN"
 SUB_HOST="$SUB_SUB.$DOMAIN"
 NODE_HOST="$NODE_SUB.$DOMAIN"
@@ -640,7 +647,7 @@ cat <<EOF
 节点    $NODE_HOST 灰云直连，模式 $NODE_MODE（TCP/UDP $NODE_PORT）
 出口    $([[ "$WARP_MODE" == warp-masque ]] && echo "warp-masque（注册 WARP 设备，兜底/STUN 走 WARP）" || echo "VPS 直连")
 路由    $ROUTING_MODE（完整 10 条 + Clash 订阅分流）
-版本    3x-ui $XUI_VERSION
+版本    3x-ui $XUI_VERSION（来源 $([[ "$XUI_SOURCE" == mirror ]] && echo "本地仓库" || echo "官方")）
 Tunnel  $([[ "$MODE" == pure ]] && echo "不装" || ([[ -n "${TUNNEL_TOKEN:-}" || -n "${CF_ACCOUNT_ID:-}" ]] && echo "自动安装 cloudflared 服务" || echo "跳过，稍后手动装"))
 证书    $([[ -n "${CF_API_TOKEN:-}" ]] && echo "acme.sh DNS 验证签通配证书 + 自动建 A 记录" || echo "不自动签发")
 Tunnel自动化 $([[ "$MODE" == tunnel && -n "${CF_ACCOUNT_ID:-}" ]] && echo "建 Tunnel+路由+CNAME+Access（$ACCESS_EMAIL）" || echo "手动")
@@ -879,6 +886,7 @@ fi
 
 # ---------- 安装 3x-ui（官方 release 包，手动安装方式） ----------
 XUI_MIRROR="${XUI_MIRROR:-hello-y4/3x-ui-oneclick}"
+[[ "$XUI_SOURCE" == official ]] && XUI_MIRROR="none"
 if [[ "$XUI_VERSION" == latest ]]; then
   XUI_VERSION="$(curl -fsSL --max-time 15 https://api.github.com/repos/MHSanaei/3x-ui/releases/latest \
     | jq -r '.tag_name // empty' 2>/dev/null || true)"
