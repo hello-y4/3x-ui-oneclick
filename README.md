@@ -53,3 +53,11 @@ ACCESS_EMAIL=you@example.com ASSUME_YES=1 sudo -E bash install-3x-ui-dual.sh
 
 - 云安全组放行节点端口 TCP+UDP（纯版还要放行面板/订阅端口）
 - 未给 Cloudflare 权限时：后台建 Tunnel、加两条路由、给面板域名建 Access
+
+## VPS 系统优化（独立脚本）
+
+BBR、系统更新、上海时区+时间同步、Swap 添加/删除、开放本机防火墙：
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/hello-y4/3x-ui-oneclick/main/vps-optimize.sh)
+```
