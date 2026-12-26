@@ -68,14 +68,6 @@ white-space:pre-wrap;border-radius:14px;border:1px solid var(--border);font-size
 <script>
 const $=id=>document.getElementById(id);
 const base=(new URLSearchParams(location.search).get("api")||"").replace(/\/$/,"");
-let token="";
-async function loadDefaults(){
-  try{
-    const st=await (await fetch(base+"/api/settings")).json();
-    for(const [k,v] of Object.entries(st.defaults||{})) if($(k)) $(k).value=v;
-  }catch{}
-}
-loadDefaults();
 $("go").onclick=async()=>{
   const env={};
   for(const k of ["MODE","DOMAIN","PANEL_PORT","SUB_PORT","NODE_PORT","NODE_MODE","BASE_PATH","SUB_PATH","PANEL_USER","PANEL_PASS","WARP_MODE","ROUTING_MODE","XUI_SOURCE","REALITY_DEST","CF_API_TOKEN","ACCESS_EMAIL"]){
@@ -86,7 +78,7 @@ $("go").onclick=async()=>{
   if($("RECONFIGURE").checked)env.RECONFIGURE="1";
   $("log").textContent="提交中…\n";
   const r=await fetch(base+"/api/deploy",{method:"POST",
-    headers:{"Content-Type":"application/json","x-admin-token":token},
+    headers:{"Content-Type":"application/json"},
     body:JSON.stringify({ssh:{host:$("ssh_host").value,port:$("ssh_port").value,
       username:$("ssh_user").value,password:$("ssh_pass").value,privateKey:$("ssh_key").value},env})});
   if((r.headers.get("content-type")||"").includes("text/plain")){
@@ -99,7 +91,7 @@ $("go").onclick=async()=>{
   }
   const j=await r.json();
   if(!r.ok){$("log").textContent="错误: "+(j.error||r.status);return;}
-  const resp=await fetch(base+"/api/jobs/"+j.jobId+"/log",{headers:{"x-admin-token":token}});
+  const resp=await fetch(base+"/api/jobs/"+j.jobId+"/log");
   const reader=resp.body.getReader(),dec=new TextDecoder();let buf="";
   $("log").textContent="";
   while(true){const{done,value}=await reader.read();if(done)break;

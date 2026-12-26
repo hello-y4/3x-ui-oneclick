@@ -51,10 +51,36 @@ const ALLOWED_ENV = [
 const jobs = new Map();
 // 后台设置（/admin 管理）：脚本地址 + 默认搭建参数，存 settings.json
 const SETTINGS_FILE = process.env.SETTINGS_FILE || path.join(__dirname, "settings.json");
+// 设置后端加密存（AES-256-GCM，密钥文件 .settings-key）
+const SETTINGS_KEY_FILE = path.join(__dirname, ".settings-key");
+let settingsKey;
+try { settingsKey = Buffer.from(fs.readFileSync(SETTINGS_KEY_FILE, "utf8").trim(), "hex"); }
+catch {
+  settingsKey = crypto.randomBytes(32);
+  try { fs.writeFileSync(SETTINGS_KEY_FILE, settingsKey.toString("hex"), { mode: 0o600 }); } catch {}
+}
 let settings = { scriptUrl: "", defaults: {}, port: 0 };
-try { settings = { ...settings, ...JSON.parse(fs.readFileSync(SETTINGS_FILE, "utf8")) }; } catch {}
+try {
+  const raw = fs.readFileSync(SETTINGS_FILE, "utf8").trim();
+  if (raw.startsWith("enc$")) {
+    const [, iv, tag, data] = raw.split("$");
+    const decipher = crypto.createDecipheriv("aes-256-gcm", settingsKey, Buffer.from(iv, "hex"));
+    decipher.setAuthTag(Buffer.from(tag, "hex"));
+    const plain = Buffer.concat([decipher.update(Buffer.from(data, "hex")), decipher.final()]);
+    settings = { ...settings, ...JSON.parse(plain.toString()) };
+  } else {
+    settings = { ...settings, ...JSON.parse(raw) };  // 旧明文，下次保存转加密
+  }
+} catch {}
 function saveSettings() {
-  try { fs.writeFileSync(SETTINGS_FILE, JSON.stringify(settings, null, 2), { mode: 0o600 }); } catch {}
+  try {
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv("aes-256-gcm", settingsKey, iv);
+    const data = Buffer.concat([cipher.update(JSON.stringify(settings)), cipher.final()]);
+    const out = ["enc", iv.toString("hex"), cipher.getAuthTag().toString("hex"),
+                 data.toString("hex")].join("$");
+    fs.writeFileSync(SETTINGS_FILE, out, { mode: 0o600 });
+  } catch {}
 }
 
 function json(res, code, obj) {
@@ -89,7 +115,7 @@ function startJob(cfg) {
     setTimeout(() => jobs.delete(id), 30 * 60 * 1000);
   };
 
-  const env = { ASSUME_YES: "1" };
+  const env = { ASSUME_YES: "1", ...(settings.defaults || {}) };
   for (const k of ALLOWED_ENV) {
     const v = cfg.env && cfg.env[k];
     if (v !== undefined && v !== "") env[k] = String(v);
