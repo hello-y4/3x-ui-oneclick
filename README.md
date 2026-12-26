@@ -10,7 +10,7 @@ Debian/Ubuntu VPS 上一键搭建 3x-ui，两种模式二选一：
 ## 一键部署（VPS 上执行）
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/hello-y4/3x-ui-oneclick/main/install-3x-ui-dual.sh -o /root/install-3x-ui-dual.sh && sudo bash /root/install-3x-ui-dual.sh
+bash <(curl -fsSL https://raw.githubusercontent.com/hello-y4/3x-ui-oneclick/main/install-3x-ui-dual.sh)
 ```
 
 3x-ui 本体由脚本自动拉取最新版官方 release 并校验安装，无需手动下载。
