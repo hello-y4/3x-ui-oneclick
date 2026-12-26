@@ -22,7 +22,7 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8787/   # 返回 200 �
 PORT=8443 LOGIN_PASSWORD=你的密码 bash <(curl -fsSL https://raw.githubusercontent.com/hello-y4/3x-ui-oneclick/main/web/install-web.sh)
 ```
 
-自动装 Node、拉仓库、装依赖、建 systemd 服务并启动。PORT 不填默认 8443。
+自动装 Node、拉仓库、装依赖、建 systemd 服务并启动。PORT 不填默认 8443，LOGIN_PASSWORD 是登录页自定义密码，不填自动生成并打印。打开页面先登录，浏览器记住。
 
 手动版：
 
@@ -60,10 +60,11 @@ VPS 版暴露：Cloudflare Tunnel 加路由 你的域名 → `http://localhost:8
 ```bash
 cd web/worker
 npm install
+npx wrangler secret put LOGIN_PASSWORD
 npx wrangler deploy
 ```
 
-必须给 Worker 域名加 Cloudflare Access（无管理密码）。Workers 免费版 CPU 时间有限，部署中途被限就改用 VPS 版。
+建议给 Worker 域名再加 Cloudflare Access。Workers 免费版 CPU 时间有限，部署中途被限就改用 VPS 版。
 
 ## 四、CF Pages 前端 + VPS 后端（可选）
 
@@ -73,5 +74,5 @@ npx wrangler deploy
 
 ## 使用
 
-打开页面，填目标 VPS 的 SSH（主机/端口/用户/密码或私钥）和搭建参数，点「开始部署」看日志。无管理密码，务必用 Tunnel + Access 挡外人。
+打开页面先用自定义密码登录（浏览器记住），再填目标 VPS 的 SSH（主机/端口/用户/密码或私钥）和搭建参数，点「开始部署」看日志。
 参数以环境变量传给脚本（`ASSUME_YES=1` 无人值守），脚本从 GitHub 拉最新版。
