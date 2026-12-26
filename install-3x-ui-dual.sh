@@ -57,7 +57,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.25.1"
+SCRIPT_VERSION="2.25.2"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -1136,7 +1136,9 @@ for _sha_base in \
        "$_sha_base/$_xui_pkg.sha256" 2>/dev/null; then _sha_ok=1; break; fi
 done
 if [[ "$_sha_ok" == 1 ]]; then
-  (cd "$TMPDIR_WORK" && sha256sum -c x-ui.tar.gz.sha256 >/dev/null) \
+  _expected="$(awk '{print $1}' "$TMPDIR_WORK/x-ui.tar.gz.sha256")"
+  _actual="$(sha256sum "$TMPDIR_WORK/x-ui.tar.gz" | awk '{print $1}')"
+  [[ -n "$_expected" && "$_expected" == "$_actual" ]] \
     || die "3x-ui 安装包校验和不匹配，已停止"
   log "安装包校验和验证通过"
 fi
