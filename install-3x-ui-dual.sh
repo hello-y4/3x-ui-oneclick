@@ -57,7 +57,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.24.0"
+SCRIPT_VERSION="2.25.0"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -605,6 +605,13 @@ if [[ -z "${PANEL_PASS:-}" && -t 0 ]]; then
     PANEL_PASS=""
   done
 fi
+prompt SUB_PATH "订阅路径（自定义输入 / 回车默认 sub）" "sub"
+SUB_PATH="${SUB_PATH#/}"; SUB_PATH="${SUB_PATH%/}"
+[[ "$SUB_PATH" =~ ^[A-Za-z0-9_-]+$ ]] || die "订阅路径只能是字母、数字、-、_"
+prompt CLASH_PATH "Clash 订阅路径（自定义输入 / 回车默认 clash）" "clash"
+CLASH_PATH="${CLASH_PATH#/}"; CLASH_PATH="${CLASH_PATH%/}"
+[[ "$CLASH_PATH" =~ ^[A-Za-z0-9_-]+$ ]] || die "Clash 订阅路径只能是字母、数字、-、_"
+[[ "$SUB_PATH" != "$CLASH_PATH" ]] || die "订阅路径和 Clash 路径不能相同"
 prompt REALITY_DEST "REALITY 目标（域名或 域名:端口）" "aws.amazon.com:443"
 [[ "$REALITY_DEST" == *:* ]] || REALITY_DEST="$REALITY_DEST:443"
 prompt REALITY_SNI "REALITY SNI" "${REALITY_DEST%:*}"
@@ -744,10 +751,10 @@ NEED_HY2=0; [[ "$NODE_MODE" == both || "$NODE_MODE" == hy2 ]] && NEED_HY2=1
 NEED_XHTTP=0; [[ "$NODE_MODE" == both || "$NODE_MODE" == xhttp ]] && NEED_XHTTP=1
 if [[ "$MODE" == tunnel ]]; then
   PANEL_URL_PLAN="https://$PANEL_HOST/<随机路径> -> Tunnel -> localhost:$PANEL_PORT（加 Access）"
-  SUB_URL_PLAN="https://$SUB_HOST/sub/<subId> -> Tunnel -> localhost:$SUB_PORT（不加 Access）"
+  SUB_URL_PLAN="https://$SUB_HOST/$SUB_PATH/<subId> -> Tunnel -> localhost:$SUB_PORT（不加 Access）"
 else
   PANEL_URL_PLAN="https://$PANEL_HOST:$PANEL_PORT/<随机路径>/（公网直连，证书就绪时 HTTPS）"
-  SUB_URL_PLAN="https://$SUB_HOST:$SUB_PORT/sub/<subId>（公网直连）"
+  SUB_URL_PLAN="https://$SUB_HOST:$SUB_PORT/$SUB_PATH/<subId>（公网直连）"
 fi
 cat <<EOF
 
@@ -1218,8 +1225,8 @@ cat >"$SUMMARY" <<EOF
 面板密码:   $PANEL_PASS
 面板监听:   $PANEL_LISTEN_DESC
 订阅监听:   $SUB_LISTEN_DESC
-v2rayN 订阅: $SUB_BASE/sub/${SUB_ID:-（尚未生成）}
-Clash 订阅:  $SUB_BASE/clash/${SUB_ID:-（尚未生成）}（含分流规则与 DNS 配置）
+v2rayN 订阅: $SUB_BASE/$SUB_PATH/${SUB_ID:-（尚未生成）}
+Clash 订阅:  $SUB_BASE/$CLASH_PATH/${SUB_ID:-（尚未生成）}（含分流规则与 DNS 配置）
 节点域名:   $NODE_HOST（灰云 A -> $PUBLIC_IP）
 节点模式:   $NODE_MODE（端口 $NODE_PORT）
 出口:       ${EXIT_TAG:-direct}（WARP_MODE=$WARP_MODE）
@@ -1335,15 +1342,16 @@ jq --argjson panelPort "$PANEL_PORT" --argjson subPort "$SUB_PORT" \
    --arg panelListen "$PANEL_LISTEN" --arg subListen "$SUB_LISTEN" \
    --arg panelCert "$PANEL_CERT" --arg panelKey "$PANEL_KEY" \
    --arg subCert "$SUB_CERT" --arg subKey "$SUB_KEY" --arg subURI "$SUB_URI" \
+   --arg subPath "$SUB_PATH" --arg clashPath "$CLASH_PATH" \
    --rawfile clashRules "$TMPDIR_WORK/clash-rules.yaml" '
   .obj
   | .webListen = $panelListen | .webPort = $panelPort | .webBasePath = $basePath
   | .webCertFile = $panelCert | .webKeyFile = $panelKey
   | .subEnable = true | .subListen = $subListen | .subPort = $subPort
-  | .subPath = "/sub/" | .subDomain = $subHost
+  | .subPath = ("/" + $subPath + "/") | .subDomain = $subHost
   | .subCertFile = $subCert | .subKeyFile = $subKey
   | .subURI = $subURI | .subJsonURI = "" | .subClashURI = ""
-  | .subClashEnable = true | .subClashPath = "/clash/"
+  | .subClashEnable = true | .subClashPath = ("/" + $clashPath + "/")
   | .subClashEnableRouting = true | .subClashRules = $clashRules
   | .subEncrypt = true | .remarkTemplate = "{{EMAIL}}-{{INBOUND}}"
   | .subShowIdentityOnAllLinks = true | .subInfoNodeEnable = false
@@ -1569,7 +1577,7 @@ if [[ "$NEED_HY2" == 1 ]]; then
 fi
 SUB_SCHEME="http"; [[ "$MODE" == pure && -n "$CERT_FILE" ]] && SUB_SCHEME="https"
 sub_code="$(curl -sk -o /dev/null -w '%{http_code}' --max-time 5 \
-  -H "Host: $SUB_HOST" "$SUB_SCHEME://127.0.0.1:$SUB_PORT/sub/$SUB_ID" || true)"
+  -H "Host: $SUB_HOST" "$SUB_SCHEME://127.0.0.1:$SUB_PORT/$SUB_PATH/$SUB_ID" || true)"
 [[ "$sub_code" == 200 ]] && log "本机订阅拉取正常（200）" \
   || warn "本机订阅返回 $sub_code（入站跳过创建时 subId 不匹配属正常）"
 
