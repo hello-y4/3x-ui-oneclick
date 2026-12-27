@@ -1,4 +1,4 @@
-name = "3x-ui-oneclick-web"
+name = "3x-ui-oneclick"
 main = "src/index.js"
 compatibility_date = "2026-12-01"
 compatibility_flags = ["nodejs_compat"]
