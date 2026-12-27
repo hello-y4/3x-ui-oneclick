@@ -1458,6 +1458,16 @@ for o in outbounds:
         sock["happyEyeballs"] = {"tryDelayMs": 250, "prioritizeIPv6": False}
         ss["sockopt"] = sock
         o["streamSettings"] = ss
+inbounds = cfg.get("inbounds") or []
+api_in = [i for i in inbounds if isinstance(i, dict) and i.get("tag") == "api"]
+if api_in:
+    api_in[0]["port"] = 62789
+    api_in[0]["listen"] = "127.0.0.1"
+else:
+    inbounds.insert(0, {"tag": "api", "listen": "127.0.0.1", "port": 62789,
+                        "protocol": "dokodemo-door", "settings": {"address": "127.0.0.1"}})
+cfg["inbounds"] = inbounds
+cfg.setdefault("api", {"tag": "api", "services": ["HandlerService", "LoggerService", "StatsService"]})
 cfg["outbounds"] = outbounds
 open(sys.argv[2], "w").write(json.dumps({"xraySetting": json.dumps(cfg)}))
 PYEOF2
