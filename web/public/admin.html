@@ -181,7 +181,12 @@ $("update").onclick=async()=>{
   if($("logs"))$("logs").textContent="更新中…";
   const r=await fetch("/api/update",{method:"POST",headers:{"x-admin-token":token}});
   const j=await r.json().catch(()=>({}));
-  if($("logs"))$("logs").textContent=j.ok?"更新中，约半分钟后刷新页面":("更新失败: "+(j.log||j.error||r.status));
+  if($("logs"))$("logs").textContent=j.ok?"更新中…":("更新失败: "+(j.log||j.error||r.status));
+  if(j.ok){let n=0;const iv=setInterval(async()=>{n++;
+    try{const sr=await fetch("/api/status");if(sr.ok&&n>3){clearInterval(iv);
+      $("logs").textContent="更新完成，刷新页面";}}catch{}
+    if(n>60){clearInterval(iv);$("logs").textContent="更新超时，手动刷新页面";}
+  },2000);}
 };
 </script><div id="toast" style="display:none;position:fixed;left:50%;bottom:28px;transform:translateX(-50%);background:#14705c;color:#fff;padding:12px 22px;border-radius:999px;box-shadow:0 12px 32px rgba(0,0,0,.3);z-index:99;font-weight:600"></div>
 <script>
