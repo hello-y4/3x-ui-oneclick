@@ -408,7 +408,7 @@ const handler = (req, res) => {
     }
     const lines = job.log.split("\n").filter(Boolean).length;
     const result = job.log.split("\n")
-      .filter((l) => /面板地址|订阅:|Clash 订阅/.test(l) && /https?:\/\//.test(l));
+      .filter((l) => /面板|订阅/.test(l) && /https?:\/\//.test(l) && !/<随机路径>|<subId>/.test(l));
     return json(res, 200, { status: job.status, lines, result });
   }
   const me = url.pathname.match(/^\/api\/jobs\/([\w-]+)\/exec$/);

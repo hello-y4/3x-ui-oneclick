@@ -202,7 +202,7 @@ $("go").onclick=async()=>{
       lines+=text.split("\n").length;
       setBar(Math.min(95,5+lines));}
     setBar(100);$("prog").textContent="部署完成";
-    const result=all.split("\n").filter(l=>/面板地址|订阅:|Clash 订阅/.test(l)&&/https?:\/\//.test(l));
+    const result=all.split("\n").filter(l=>/面板|订阅/.test(l)&&/https?:\/\//.test(l)&&!/<随机路径>|<subId>/.test(l));
     if(result.length){
       $("result").style.display="block";
       $("result").innerHTML=result.map(l=>"<div>"+l+"</div>").join("")+
