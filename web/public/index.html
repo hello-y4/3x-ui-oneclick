@@ -85,7 +85,7 @@ white-space:pre-wrap;border-radius:14px;border:1px solid var(--border);font-size
 <circle id="ringbar" cx="38" cy="38" r="33" fill="none" stroke="url(#ringgrad)"
 stroke-width="8" stroke-linecap="round" stroke-dasharray="207.3" stroke-dashoffset="207.3"
 transform="rotate(-90 38 38)" style="transition:stroke-dashoffset .6s ease"/></svg>
-<span id="pct" style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-weight:700;color:var(--mint-500)">0%</span></div>
+<span id="pct" style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-weight:700;color:var(--mint-500)">0</span></div>
 <button id="go" style="flex:1">开始部署</button>
 </div>
 <div id="term" style="display:none;position:fixed;inset:0;background:rgba(7,35,29,.55);z-index:50;align-items:center;justify-content:center;padding:18px">
@@ -190,7 +190,7 @@ document.querySelectorAll(".cmdchip").forEach(b=>b.onclick=()=>{
 $("term_cmd").onkeydown=e=>{if(e.key==="Enter")termExec();};
 $("term").onclick=e=>{if(e.target===$("term"))$("term").style.display="none";};
 function setBar(p){$("ringbar").style.strokeDashoffset=207.3*(1-p/100);
-$("pct").textContent=p+"%";
+$("pct").textContent=p;
 $("ring").className=(p>0&&p<100)?"running":"";}
 $("go").onclick=async()=>{
   remember();
