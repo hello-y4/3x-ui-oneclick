@@ -77,3 +77,11 @@ curl -fsSL https://raw.githubusercontent.com/hello-y4/3x-ui-oneclick/main/uninst
 ```bash
 curl -fsSL https://raw.githubusercontent.com/hello-y4/3x-ui-oneclick/main/set-admin-password.sh -o /tmp/set-admin-password.sh && sudo bash /tmp/set-admin-password.sh
 ```
+
+## 一键清理 VPS
+
+清掉后装软件、自定义服务、Docker 数据和残留文件，保留系统与 SSH 密钥。先列清单，输入 yes 才清理：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/hello-y4/3x-ui-oneclick/main/clean-vps.sh -o /tmp/clean-vps.sh && sudo bash /tmp/clean-vps.sh
+```
