@@ -178,10 +178,11 @@ $("restart").onclick=async()=>{
   try{await fetch("/api/restart",{method:"POST",headers:{"x-admin-token":token}});}catch{}
 };
 $("update").onclick=async()=>{
-  $("msg").textContent="更新中…";toast("更新中…");
+  $("msg").textContent="更新中…";toast("更新中…");if($("log"))$("log").textContent="更新中…";
   const r=await fetch("/api/update",{method:"POST",headers:{"x-admin-token":token}});
   const j=await r.json().catch(()=>({}));
   $("msg").textContent=j.ok?"更新中，约半分钟后刷新页面":("更新失败: "+(j.log||j.error||r.status));
+  if($("log"))$("log").textContent=j.ok?"更新中，约半分钟后刷新页面":("更新失败: "+(j.log||j.error||r.status));
 };
 </script><div id="toast" style="display:none;position:fixed;left:50%;bottom:28px;transform:translateX(-50%);background:#14705c;color:#fff;padding:12px 22px;border-radius:999px;box-shadow:0 12px 32px rgba(0,0,0,.3);z-index:99;font-weight:600"></div>
 <script>
