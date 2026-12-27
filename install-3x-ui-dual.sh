@@ -1344,7 +1344,7 @@ jq --argjson panelPort "$PANEL_PORT" --argjson subPort "$SUB_PORT" \
   .obj
   | .webListen = $panelListen | .webPort = $panelPort | .webBasePath = $basePath
   | .webCertFile = $panelCert | .webKeyFile = $panelKey
-  | .subEnable = true | .subListen = $subListen | .subPort = $subPort
+  | .xrayApiPort = 62789 | .subEnable = true | .subListen = $subListen | .subPort = $subPort
   | .subPath = ("/" + $subPath + "/") | .subDomain = $subHost
   | .subCertFile = $subCert | .subKeyFile = $subKey
   | .subURI = $subURI | .subJsonURI = "" | .subClashURI = ""
