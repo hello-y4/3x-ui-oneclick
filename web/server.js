@@ -411,6 +411,32 @@ const handler = (req, res) => {
       .filter((l) => /面板|订阅/.test(l) && /https?:\/\//.test(l) && !/<随机路径>|<subId>/.test(l));
     return json(res, 200, { status: job.status, lines, result });
   }
+  if (req.method === "POST" && url.pathname === "/api/exec") {
+    let body = "";
+    req.on("data", (d) => { body += d; if (body.length > 200000) req.destroy(); });
+    req.on("end", () => {
+      let cfg;
+      try { cfg = JSON.parse(body); } catch { return json(res, 400, { error: "JSON 格式不对" }); }
+      if (!cfg.ssh?.host || (!cfg.ssh.password && !cfg.ssh.privateKey) || !cfg.cmd) {
+        return json(res, 400, { error: "SSH 和命令必填" });
+      }
+      const conn = new Client(); let out = "", done = false;
+      const finish = (code, note) => { if (done) return; done = true; clearTimeout(timer);
+        try { conn.end(); } catch {} if (note) out += note; json(res, 200, { ok: true, code, out }); };
+      const timer = setTimeout(() => finish(null, "\n[超时 120 秒，已断开]\n"), 120000);
+      const append = (d) => { if (out.length < 200000) out += d.toString().slice(0, 200000 - out.length); };
+      conn.on("ready", () => conn.exec(cfg.cmd, (err, stream) => {
+        if (err) return finish(null, err.message);
+        stream.on("data", append); stream.stderr.on("data", append);
+        stream.on("close", (code) => finish(code));
+      }));
+      conn.on("error", (e) => finish(null, e.message));
+      conn.connect({ host: cfg.ssh.host, port: Number(cfg.ssh.port || 22),
+        username: cfg.ssh.username || "root", password: cfg.ssh.password || undefined,
+        privateKey: cfg.ssh.privateKey || undefined, readyTimeout: 15000 });
+    });
+    return;
+  }
   const me = url.pathname.match(/^\/api\/jobs\/([\w-]+)\/exec$/);
   if (req.method === "POST" && me) {
     const job = jobs.get(me[1]);
