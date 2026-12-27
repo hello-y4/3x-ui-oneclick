@@ -221,6 +221,14 @@ $("go").onclick=async()=>{
     try{
       const st=await (await fetch(base+"/api/jobs/"+j.jobId+"/status?t="+j.jobToken)).json();
       setBar(st.status==="running"?Math.min(95,5+st.lines):100);
+      if(st.result&&st.result.length>=3&&st.status==="running"){
+        clearInterval(timer);setBar(100);$("prog").textContent="部署完成";
+        $("result").style.display="block";
+        $("result").innerHTML=st.result.slice(-3).map(l=>"<div>"+l+"</div>").join("")+
+          '<button id="copy_result" style="margin-top:10px">复制结果</button>';
+        $("copy_result").onclick=async()=>{await navigator.clipboard.writeText(st.result.slice(-3).join("\n"));toast("已复制");};
+        return;
+      }
       if(st.status!=="running"){
         clearInterval(timer);
         $("prog").textContent=st.status==="done"?"部署完成":"部署失败，详情看终端";
