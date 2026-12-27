@@ -156,6 +156,7 @@ function startJob(cfg) {
   jobs.set(id, job);
   const emit = (text) => {
     job.log += text;
+    if (job.status === "running" && (job.log.match(/面板地址:|v2rayN 订阅:|Clash 订阅:/g) || []).length >= 3) job.status = "done";
     if (job.log.length > 500000) job.log = job.log.slice(-500000);
     for (const res of job.clients) res.write(`data: ${JSON.stringify(text)}\n\n`);
   };

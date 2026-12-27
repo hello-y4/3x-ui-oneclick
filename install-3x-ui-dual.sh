@@ -139,7 +139,7 @@ build_hy2_payload() {
       hysteriaSettings: {version: 2, auth: "", udpIdleTimeout: 60},
       tlsSettings: {
         serverName: $dest, alpn: ["h3"], fingerprint: "chrome", minVersion: "1.2", maxVersion: "1.3",
-        allowInsecure: false,
+        allowInsecure: false, settings: {fingerprint: "chrome"},
         certificates: [{certificateFile: "/etc/ssl/node/fullchain.pem",
                         keyFile: "/etc/ssl/node/key.pem",
                         oneTimeLoading: false, usage: "encipherment",
@@ -865,6 +865,7 @@ fi
 
 # ---------- Tunnel 路由 + Access 全自动（需 Account 级权限） ----------
 if [[ "$MODE" == tunnel && -n "${CF_API_TOKEN:-}" && -n "${CF_ACCOUNT_ID:-}" ]]; then
+  CF_AUTO_OK=0
   log "Cloudflare 全自动：Tunnel $TUNNEL_NAME + 路由 + Access"
   _cf_ok=1
   TUNNEL_ID="$(cf_api GET "/accounts/$CF_ACCOUNT_ID/cfd_tunnel?name=$TUNNEL_NAME" 2>/dev/null \
@@ -939,6 +940,7 @@ if [[ "$MODE" == tunnel && -n "${CF_API_TOKEN:-}" && -n "${CF_ACCOUNT_ID:-}" ]];
       [[ -n "$_app_id" ]] || _access_err="$(jq -c '.errors // .' <<<"$_resp" 2>/dev/null || true)"
     fi
     if [[ -n "$_app_id" ]]; then
+      CF_AUTO_OK=1
       log "Access 已建：$PANEL_HOST（策略 UI，仅 $ACCESS_EMAIL）；$SUB_HOST 不加 Access"
     else
       warn "Access 创建失败，稍后手动建。Cloudflare 返回: ${_access_err:-未知}"
@@ -1196,7 +1198,14 @@ Hy2 Salamander 密码: ${HY2_OBFS_PASSWORD:-（尚未生成）}
 Hy2 证书:   /etc/ssl/node/fullchain.pem
 EOF
 fi
-if [[ "$MODE" == tunnel ]]; then
+if [[ "$MODE" == tunnel && "${CF_AUTO_OK:-0}" == 1 ]]; then
+  cat >>"$SUMMARY" <<EOF
+
+剩余手动步骤：
+1. 云安全组放行 SSH + TCP $NODE_PORT + UDP $NODE_PORT（面板/订阅端口不要开公网）
+2. 浏览器打开面板地址验证先跳 Access 登录；客户端更新订阅验证节点地址为 $NODE_HOST
+EOF
+elif [[ "$MODE" == tunnel ]]; then
   cat >>"$SUMMARY" <<EOF
 
 剩余手动步骤：
@@ -1477,6 +1486,8 @@ existing_remarks=""
 if curl -fskS -b "$COOKIE_JAR" "$PANEL_BASE/panel/api/inbounds/list" \
      >"$TMPDIR_WORK/inbounds.json" 2>/dev/null; then
   existing_remarks="$(jq -r '.obj[]?.remark // empty' "$TMPDIR_WORK/inbounds.json" 2>/dev/null || true)"
+  _existing_sub="$(jq -r '[.obj[]? | select(.remark=="xhttp-reality" or .remark=="hy2") | (.settings|fromjson? // {}).clients[]?.subId // empty][0] // empty' "$TMPDIR_WORK/inbounds.json" 2>/dev/null || true)"
+  [[ -n "$_existing_sub" ]] && SUB_ID="$_existing_sub"
 fi
 
 if [[ "$NEED_XHTTP" == 1 ]]; then
