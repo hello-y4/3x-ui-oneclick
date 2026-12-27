@@ -90,6 +90,7 @@ build_xhttp_payload() {
     --arg dest "$NODE_HOST" --arg target "$REALITY_DEST" --arg sni "$REALITY_SNI" \
     --arg priv "$REALITY_PRIVATE_KEY" --arg pub "$REALITY_PUBLIC_KEY" \
     --arg sid "$REALITY_SHORT_ID" --arg path "/$XHTTP_PATH" \
+    --arg decryption "${VLESS_DECRYPTION:-none}" --arg spiderX "${SPIDER_X:-/}" \
     --argjson nodePort "${NODE_PORT:-443}" '
   {
     remark: $remark, enable: true, listen: "", port: $nodePort, protocol: "vless",
@@ -98,7 +99,7 @@ build_xhttp_payload() {
       clients: [{id: $uuid, flow: "", email: "user1-xhttp", limitIp: 0, totalGB: 0,
                  expiryTime: 0, enable: true, tgId: 0, subId: $subId,
                  comment: "", reset: 0}],
-      decryption: "none", fallbacks: []
+      decryption: $decryption, fallbacks: []
     } | tojson),
     streamSettings: ({
       network: "xhttp", security: "reality",
@@ -108,7 +109,7 @@ build_xhttp_payload() {
         show: false, xver: 0, dest: $target, target: $target,
         serverNames: [$sni], privateKey: $priv, shortIds: [$sid],
         settings: {publicKey: $pub, fingerprint: "chrome", serverName: "",
-                   spiderX: "/"}
+                   spiderX: $spiderX}
       },
       xhttpSettings: {path: $path, host: "", mode: "auto"}
     } | tojson),
@@ -137,7 +138,7 @@ build_hy2_payload() {
                        sni: "", alpn: [], fingerprint: ""}],
       hysteriaSettings: {version: 2, auth: "", udpIdleTimeout: 60},
       tlsSettings: {
-        serverName: $dest, alpn: ["h3"], fingerprint: "chrome",
+        serverName: $dest, alpn: ["h3"], fingerprint: "chrome", minVersion: "1.2", maxVersion: "1.3",
         allowInsecure: false,
         certificates: [{certificateFile: "/etc/ssl/node/fullchain.pem",
                         keyFile: "/etc/ssl/node/key.pem",
@@ -1489,6 +1490,10 @@ if [[ "$NEED_XHTTP" == 1 ]]; then
     [[ -n "$REALITY_PRIVATE_KEY" && -n "$REALITY_PUBLIC_KEY" ]] \
       || die "REALITY 密钥生成失败: $keys"
     REALITY_SHORT_ID="$(rand_hex 4)"
+    SPIDER_X="/$(rand_alnum 16)"
+    vless_keys="$("$XRAY_BIN" vlessenc 2>/dev/null || true)"
+    VLESS_DECRYPTION="$(awk -F': ' '/[Dd]ecryption/{print $2}' <<<"$vless_keys" | tr -d ' \r' | head -1)"
+    [[ -n "$VLESS_DECRYPTION" ]] || VLESS_DECRYPTION="none"
     log "创建 XHTTP+REALITY 入站（TCP $NODE_PORT，dest $REALITY_DEST，SNI $REALITY_SNI）"
     build_xhttp_payload >"$TMPDIR_WORK/xhttp.json"; chmod 600 "$TMPDIR_WORK/xhttp.json"
     api_post "$TMPDIR_WORK/xhttp-resp.json" "$TMPDIR_WORK/xhttp.json" \
