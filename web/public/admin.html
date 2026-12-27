@@ -53,6 +53,7 @@ button.loading{animation:btnpulse .8s ease-in-out infinite;pointer-events:none}
 <button id="restart" class="ghost" style="margin:0">重启服务</button></div>
 </fieldset>
 <fieldset><legend>脚本</legend>
+<label>搭建脚本地址（空=官方仓库默认）</label><input id="scriptUrl" placeholder="https://raw.githubusercontent.com/hello-y4/3x-ui-oneclick/main/install-3x-ui-dual.sh">
 <label>允许对接的 Pages 域名（空=不对接，只同源）</label><input id="allowedOrigin" placeholder="https://xxx.pages.dev">
 </fieldset>
 <fieldset><legend>证书申请</legend><p id="info" style="margin:0 0 8px;color:var(--muted)">加载中…</p>
@@ -87,7 +88,7 @@ async function loadInfo(){
 async function enter(){ loadInfo();
   $("login").style.display="none";$("app").style.display="block";
   const st=await (await fetch("/api/settings",{headers:{"x-admin-token":token}})).json();
-  $("allowedOrigin").value=st.allowedOrigin||"";$("saveLogs").checked=!!st.saveLogs;$("port").value=st.port||"";
+  $("scriptUrl").value=st.scriptUrl||"";$("allowedOrigin").value=st.allowedOrigin||"";$("saveLogs").checked=!!st.saveLogs;$("port").value=st.port||"";
   for(const k of FIELDS) if(st.defaults&&st.defaults[k]) $(k).value=st.defaults[k];
 }
 async function tryLogin(pw){
@@ -124,7 +125,7 @@ $("save").onclick=async()=>{
   for(const k of FIELDS) if($(k).value) defaults[k]=$(k).value;
   const r=await fetch("/api/settings",{method:"POST",
     headers:{"Content-Type":"application/json","x-admin-token":token},
-    body:JSON.stringify({allowedOrigin:$("allowedOrigin").value,saveLogs:$("saveLogs").checked,port:$("port").value,defaults})});
+    body:JSON.stringify({scriptUrl:$("scriptUrl").value,allowedOrigin:$("allowedOrigin").value,saveLogs:$("saveLogs").checked,port:$("port").value,defaults})});
   $("logs").textContent=r.ok?"已保存":"保存失败";
 };
 async function setPass(pw){
