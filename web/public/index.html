@@ -196,10 +196,10 @@ $("go").onclick=async()=>{
       username:$("ssh_user").value,password:$("ssh_pass").value,privateKey:$("ssh_key").value},env})});
   if((r.headers.get("content-type")||"").includes("text/plain")){
     // Worker 版：只数行数显示进度，不显示日志
-    const reader=r.body.getReader();let lines=0,all="";
+    const reader=r.body.getReader();let lines=0,all="";const dec=new TextDecoder();
     $("prog").textContent="部署中…";
     while(true){const{done,value}=await reader.read();if(done)break;
-      const text=new TextDecoder().decode(value);all+=text;
+      const text=dec.decode(value,{stream:true});all+=text;
       lines+=text.split("\n").length;
       setBar(Math.min(95,5+lines));}
     setBar(100);$("prog").textContent="部署完成";
