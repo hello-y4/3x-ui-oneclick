@@ -44,7 +44,9 @@ button.ghost{background:var(--mint-100);color:var(--ink);margin-top:10px}
 </fieldset>
 <fieldset><legend>服务</legend>
 <label>端口（改后保存并重启生效，空=8443/环境变量）</label><input id="port" type="number" placeholder="8443">
-<button id="update" class="ghost">一键更新（git pull + 重启）</button>
+<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px">
+<button id="update" class="ghost" style="margin:0">更新（git pull）</button>
+<button id="restart" class="ghost" style="margin:0">重启服务</button></div>
 </fieldset>
 <fieldset><legend>脚本</legend>
 <label>允许对接的 Pages 域名（空=不对接，只同源）</label><input id="allowedOrigin" placeholder="https://xxx.pages.dev">
@@ -132,10 +134,14 @@ $("copy_logs").onclick=async()=>{
   await navigator.clipboard.writeText($("logs").textContent);
   $("msg").textContent="日志已复制";
 };
+$("restart").onclick=async()=>{
+  $("msg").textContent="重启中，几秒后刷新";
+  try{await fetch("/api/restart",{method:"POST",headers:{"x-admin-token":token}});}catch{}
+};
 $("update").onclick=async()=>{
   $("msg").textContent="更新中…";
   const r=await fetch("/api/update",{method:"POST",headers:{"x-admin-token":token}});
   const j=await r.json().catch(()=>({}));
-  $("msg").textContent=j.ok?"更新中，约半分钟后刷新页面":("更新失败: "+(j.log||""));
+  $("msg").textContent=j.ok?"更新中，约半分钟后刷新页面":("更新失败: "+(j.log||j.error||r.status));
 };
 </script></body></html>
