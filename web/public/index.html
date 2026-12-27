@@ -88,6 +88,9 @@ transform="rotate(-90 38 38)" style="transition:stroke-dashoffset .6s ease"/></s
 <span style="color:#cdeedd;font-weight:600">部署终端</span>
 <button id="term_close" style="width:auto;padding:6px 14px;font-size:14px;background:var(--mint-100);color:var(--ink);box-shadow:none">关闭</button></div>
 <div id="term_log" style="color:#cdeedd;padding:14px;height:min(60vh,520px);overflow:auto;white-space:pre-wrap;font-family:ui-monospace,monospace;font-size:13px">暂无部署日志</div>
+<div style="display:flex;gap:8px;padding:10px 14px;background:rgba(255,255,255,.06)">
+<input id="term_cmd" placeholder="输入命令，回车执行" style="flex:1;background:#0a2e26;color:#e2fff4;border-color:rgba(79,211,165,.4)">
+<button id="term_send" style="width:auto;padding:0 18px">执行</button></div>
 </div></div>
 <p id="prog" style="text-align:center;color:var(--muted);margin:10px 0 0;min-height:1.4em"></p>
 <script>
@@ -131,6 +134,20 @@ $("ring").onclick=()=>{
   }
 };
 $("term_close").onclick=()=>$("term").style.display="none";
+async function termExec(){
+  const cmd=$("term_cmd").value.trim();if(!cmd)return;
+  if(!curJob){$("term_log").textContent+="\n先部署一次才能执行命令";return;}
+  $("term_cmd").value="";
+  $("term_log").textContent+="\n$ "+cmd+"\n";
+  const r=await fetch(base+"/api/jobs/"+curJob.id+"/exec",{method:"POST",
+    headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({t:curJob.token,cmd})});
+  const j=await r.json().catch(()=>({}));
+  $("term_log").textContent+=(j.out||j.error||"")+"\n";
+  $("term_log").scrollTop=$("term_log").scrollHeight;
+}
+$("term_send").onclick=termExec;
+$("term_cmd").onkeydown=e=>{if(e.key==="Enter")termExec();};
 $("term").onclick=e=>{if(e.target===$("term"))$("term").style.display="none";};
 function setBar(p){$("ringbar").style.strokeDashoffset=207.3*(1-p/100);
 $("pct").textContent=p+"%";

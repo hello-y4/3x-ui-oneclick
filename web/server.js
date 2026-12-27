@@ -140,7 +140,7 @@ function shellQuote(v) {
 
 function startJob(cfg) {
   const id = crypto.randomUUID();
-  const job = { id, host: cfg.ssh.host, token: crypto.randomBytes(16).toString("hex"),
+  const job = { id, host: cfg.ssh.host, ssh: cfg.ssh, token: crypto.randomBytes(16).toString("hex"),
                 status: "running", log: "", clients: new Set() };
   jobs.set(id, job);
   const emit = (text) => {
@@ -351,6 +351,42 @@ const handler = (req, res) => {
     }
     const lines = job.log.split("\n").filter(Boolean).length;
     return json(res, 200, { status: job.status, lines });
+  }
+  const me = url.pathname.match(/^\/api\/jobs\/([\w-]+)\/exec$/);
+  if (req.method === "POST" && me) {
+    const job = jobs.get(me[1]);
+    if (!job || !job.ssh) return json(res, 404, { error: "任务不存在" });
+    let body = "";
+    req.on("data", (d) => { body += d; if (body.length > 10000) req.destroy(); });
+    req.on("end", () => {
+      let cfg;
+      try { cfg = JSON.parse(body); } catch { return json(res, 400, { error: "JSON 格式不对" }); }
+      if (cfg.t !== job.token) return json(res, 401, { error: "令牌不对" });
+      if (!cfg.cmd) return json(res, 400, { error: "命令为空" });
+      const conn = new Client();
+      let out = "";
+      conn.on("ready", () => {
+        conn.exec(cfg.cmd, (err, stream) => {
+          if (err) { conn.end(); return json(res, 500, { error: err.message }); }
+          stream.on("data", (d) => { out += d; });
+          stream.stderr.on("data", (d) => { out += d; });
+          stream.on("close", (code) => {
+            conn.end();
+            job.log += "\n$ " + cfg.cmd + "\n" + out;
+            json(res, 200, { ok: true, code, out });
+          });
+        });
+      });
+      conn.on("error", (e) => json(res, 400, { error: e.message }));
+      conn.connect({
+        host: job.ssh.host, port: Number(job.ssh.port || 22),
+        username: job.ssh.username || "root",
+        password: job.ssh.password || undefined,
+        privateKey: job.ssh.privateKey || undefined,
+        readyTimeout: 15000,
+      });
+    });
+    return;
   }
   const m = url.pathname.match(/^\/api\/jobs\/([\w-]+)\/log$/);
   if (req.method === "GET" && m) {
