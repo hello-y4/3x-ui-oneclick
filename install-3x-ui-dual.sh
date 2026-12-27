@@ -914,10 +914,13 @@ if [[ "$MODE" == tunnel && -n "${CF_API_TOKEN:-}" && -n "${CF_ACCOUNT_ID:-}" ]];
     _resp="$(cf_api GET "/accounts/$CF_ACCOUNT_ID/access/policies" 2>/dev/null || true)"
     _policy_id="$(jq -r '[.result[]? | select(.name == "UI")][0].id // empty' <<<"$_resp" 2>/dev/null || true)"
     [[ -n "$_policy_id" ]] || _access_err="$(jq -c '.errors // empty' <<<"$_resp" 2>/dev/null || true)"
-    if [[ -z "$_policy_id" ]]; then
-      jq -n --arg email "$ACCESS_EMAIL" \
-        '{name:"UI", decision:"allow", include:[{email:{email:$email}}]}' \
-        >"$TMPDIR_WORK/policy.json"
+    jq -n --arg email "$ACCESS_EMAIL" \
+      '{name:"UI", decision:"allow", include:[{email:{email:$email}}]}' \
+      >"$TMPDIR_WORK/policy.json"
+    if [[ -n "$_policy_id" ]]; then
+      cf_api PUT "/accounts/$CF_ACCOUNT_ID/access/policies/$_policy_id" \
+        "$TMPDIR_WORK/policy.json" >/dev/null 2>&1 || true
+    else
       _resp="$(cf_api POST "/accounts/$CF_ACCOUNT_ID/access/policies" \
         "$TMPDIR_WORK/policy.json" 2>/dev/null || true)"
       _policy_id="$(jq -r '.result.id // empty' <<<"$_resp" 2>/dev/null || true)"
