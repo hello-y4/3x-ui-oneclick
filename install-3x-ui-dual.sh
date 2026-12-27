@@ -774,10 +774,7 @@ if [[ "$DRY_RUN" == 1 ]]; then
   log "dry-run：未改动系统。正式运行去掉 --dry-run 即可。"
   exit 0
 fi
-if [[ "$NEED_HY2" == 1 && "$IP_MODE" == 0 && -z "${CF_API_TOKEN:-}" \
-      && ! -f /etc/ssl/node/fullchain.pem ]]; then
-  die "Hy2 需要节点证书：请提供 CF_API_TOKEN+CF_ZONE_ID 自动签发，或预先把证书放到 /etc/ssl/node/fullchain.pem 和 key.pem"
-fi
+# 无 token 时纯版用 80 端口 standalone 签发（域名需指向本机）
 
 if [[ "${ASSUME_YES:-0}" != 1 ]]; then
   [[ -t 0 ]] || die "非交互环境请加 ASSUME_YES=1"
@@ -993,8 +990,12 @@ elif [[ -n "${CF_API_TOKEN:-}" ]]; then
     curl -fsSL https://get.acme.sh | sh -s "email=$ACME_EMAIL"
   fi
   /root/.acme.sh/acme.sh --set-default-ca --server letsencrypt
-  export CF_Token="$CF_API_TOKEN" CF_Zone_ID="$CF_ZONE_ID"
-    if [[ "$MODE" == pure ]]; then
+  export CF_Token="${CF_API_TOKEN:-}" CF_Zone_ID="$CF_ZONE_ID"
+    if [[ "$MODE" == pure && -z "${CF_API_TOKEN:-}" ]]; then
+      /root/.acme.sh/acme.sh --issue --standalone -d "$DOMAIN" \
+      || [[ -f "/root/.acme.sh/$DOMAIN/fullchain.cer" || -f "/root/.acme.sh/${DOMAIN}_ecc/fullchain.cer" ]] \
+      || die "证书签发失败，检查域名指向本机且 80 端口放行"
+    elif [[ "$MODE" == pure ]]; then
       /root/.acme.sh/acme.sh --issue --dns dns_cf -d "$DOMAIN" \
       || [[ -f "/root/.acme.sh/$DOMAIN/fullchain.cer" || -f "/root/.acme.sh/${DOMAIN}_ecc/fullchain.cer" ]] \
       || die "证书签发失败，检查 CF token 权限（Zone Read + DNS Edit）与 Zone ID"
