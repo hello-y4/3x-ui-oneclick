@@ -45,7 +45,7 @@
 #                   Access: Apps and Policies Edit，即可全自动建 Tunnel/路由/Access
 #   CF_ZONE_ID      给了 CF_API_TOKEN 时必填
 #   CF_ACCOUNT_ID   Tunnel 版全自动时填（Account ID）
-#   ACCESS_EMAIL    Access 策略 UI 允许的邮箱（全自动时填）
+#   ACCESS_EMAIL    Access 策略 3x-ui 允许的邮箱（全自动时填）
 #   TUNNEL_NAME     Tunnel 名称，默认 3x-ui-<域名>
 #   系统优化（BBR/更新/时区/Swap/防火墙）在独立脚本 vps-optimize.sh
 #   ACME_EMAIL/PUBLIC_IP/RECONFIGURE/REPLACE_TUNNEL/ASSUME_YES
@@ -910,13 +910,13 @@ if [[ "$MODE" == tunnel && -n "${CF_API_TOKEN:-}" && -n "${CF_ACCOUNT_ID:-}" ]];
           2>/dev/null | jq -e '.success' >/dev/null || warn "CNAME $_h 创建失败"
       fi
     done
-    # Access：策略 UI（Allow 本人邮箱）+ 面板应用；订阅域名不建
+    # Access：策略 3x-ui（Allow 本人邮箱）+ 面板应用；订阅域名不建
     _access_err=""
     _resp="$(cf_api GET "/accounts/$CF_ACCOUNT_ID/access/policies" 2>/dev/null || true)"
-    _policy_id="$(jq -r '[.result[]? | select(.name == "UI")][0].id // empty' <<<"$_resp" 2>/dev/null || true)"
+    _policy_id="$(jq -r '[.result[]? | select(.name == "3x-ui")][0].id // empty' <<<"$_resp" 2>/dev/null || true)"
     [[ -n "$_policy_id" ]] || _access_err="$(jq -c '.errors // empty' <<<"$_resp" 2>/dev/null || true)"
     jq -n --arg email "$ACCESS_EMAIL" \
-      '{name:"UI", decision:"allow", include:[{email:{email:$email}}]}' \
+      '{name:"3x-ui", decision:"allow", include:[{email:{email:$email}}]}' \
       >"$TMPDIR_WORK/policy.json"
     if [[ -n "$_policy_id" ]]; then
       cf_api PUT "/accounts/$CF_ACCOUNT_ID/access/policies/$_policy_id" \
@@ -941,7 +941,7 @@ if [[ "$MODE" == tunnel && -n "${CF_API_TOKEN:-}" && -n "${CF_ACCOUNT_ID:-}" ]];
     fi
     if [[ -n "$_app_id" ]]; then
       CF_AUTO_OK=1
-      log "Access 已建：$PANEL_HOST（策略 UI，仅 $ACCESS_EMAIL）；$SUB_HOST 不加 Access"
+      log "Access 已建：$PANEL_HOST（策略 3x-ui，仅 $ACCESS_EMAIL）；$SUB_HOST 不加 Access"
     else
       warn "Access 创建失败，稍后手动建。Cloudflare 返回: ${_access_err:-未知}"
     fi
@@ -1212,7 +1212,7 @@ elif [[ "$MODE" == tunnel ]]; then
 1. 云安全组放行 SSH + TCP $NODE_PORT + UDP $NODE_PORT（面板/订阅端口不要开公网）
 2. Tunnel 加两条 Public Hostname：$PANEL_SUB -> http://localhost:$PANEL_PORT；
    $SUB_SUB -> http://localhost:$SUB_PORT（路径留空，不要手动建 A 记录）
-3. Access 只给 $PANEL_HOST 建应用（策略 UI，Allow 本人邮箱）；$SUB_HOST 不建
+3. Access 只给 $PANEL_HOST 建应用（策略 3x-ui，Allow 本人邮箱）；$SUB_HOST 不建
 4. 浏览器打开面板地址验证先跳 Access 登录；客户端更新订阅验证节点地址为 $NODE_HOST
 EOF
 else
