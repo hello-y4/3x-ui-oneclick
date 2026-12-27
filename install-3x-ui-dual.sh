@@ -1312,7 +1312,6 @@ api_post_xray_update() { # $1=输出文件 $2={"xraySetting":"..."} JSON 文件
 }
 
 # ---------- 订阅与面板设置 ----------
-log "写入订阅设置（$SUB_LISTEN:$SUB_PORT，URI $SUB_URI）+ Clash 分流"
 api_post "$TMPDIR_WORK/settings.json" - \
   /panel/api/setting/all /panel/setting/all \
   || die "读取面板设置失败: $(jq -r '.msg // .' "$TMPDIR_WORK/settings.json" 2>/dev/null)"
