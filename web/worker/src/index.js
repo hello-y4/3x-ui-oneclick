@@ -45,9 +45,8 @@ export default {
         const ssh = await connect({
           hostname: cfg.ssh.host, port: Number(cfg.ssh.port || 22),
           username: cfg.ssh.username || "root",
-          password: cfg.ssh.password || undefined,
-          privateKey: cfg.ssh.privateKey ? { pem: cfg.ssh.privateKey } : undefined,
-          keepaliveIntervalMs: 30000,
+          ...(cfg.ssh.password ? { password: cfg.ssh.password } : {}),
+          ...(cfg.ssh.privateKey ? { privateKey: { pem: cfg.ssh.privateKey } } : {}),
         });
         if (url.pathname === "/api/test-ssh") {
           await ssh.close();
@@ -91,9 +90,8 @@ export default {
           hostname: cfg.ssh.host,
           port: Number(cfg.ssh.port || 22),
           username: cfg.ssh.username || "root",
-          password: cfg.ssh.password || undefined,
-          privateKey: cfg.ssh.privateKey ? { pem: cfg.ssh.privateKey } : undefined,
-          keepaliveIntervalMs: 30000,
+          ...(cfg.ssh.password ? { password: cfg.ssh.password } : {}),
+          ...(cfg.ssh.privateKey ? { privateKey: { pem: cfg.ssh.privateKey } } : {}),
         });
         const ch = await ssh.execStream(cmd);
         await ch.eof();
