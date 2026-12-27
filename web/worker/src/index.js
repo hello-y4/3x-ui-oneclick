@@ -75,7 +75,7 @@ export default {
     }
     const envStr = Object.entries(vars).map(([k, v]) => `${k}=${quote(v)}`).join(" ");
     const cmd =
-      `command -v curl >/dev/null || (rm -f /etc/apt/sources.list.d/cloudflared.list; apt-get update && apt-get install -y curl); curl -fsSL ${quote(SCRIPT_URL + "?t=" + Date.now())} -o /root/install-3x-ui-dual.sh` +
+      `command -v curl >/dev/null || (rm -f /etc/apt/sources.list.d/cloudflared.list; apt-get update && apt-get install -y --reinstall curl); curl -fsSL ${quote(SCRIPT_URL + "?t=" + Date.now())} -o /root/install-3x-ui-dual.sh` +
       ` && ${envStr} bash /root/install-3x-ui-dual.sh`;
 
     const { readable, writable } = new TransformStream();

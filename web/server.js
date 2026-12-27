@@ -176,7 +176,7 @@ function startJob(cfg) {
     .map(([k, v]) => `${k}=${shellQuote(v)}`).join(" ");
   const scriptUrl = settings.scriptUrl || SCRIPT_URL;
   const cmd =
-    `command -v curl >/dev/null || (rm -f /etc/apt/sources.list.d/cloudflared.list; apt-get update && apt-get install -y curl); curl -fsSL ${shellQuote(scriptUrl + "?t=" + Date.now())} -o /root/install-3x-ui-dual.sh` +
+    `command -v curl >/dev/null || (rm -f /etc/apt/sources.list.d/cloudflared.list; apt-get update && apt-get install -y --reinstall curl); curl -fsSL ${shellQuote(scriptUrl + "?t=" + Date.now())} -o /root/install-3x-ui-dual.sh` +
     ` && ${envStr} bash /root/install-3x-ui-dual.sh`;
 
   const conn = new Client();
