@@ -17,6 +17,9 @@ const quote = (v) => "'" + String(v).replace(/'/g, "'\\''") + "'";
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
+    if (url.pathname === "/admin" || url.pathname === "/admin.html") {
+      return Response.redirect(url.origin + "/", 302);
+    }
     if (url.pathname === "/api/status") {
       return Response.json({ auth: !!env.ADMIN_PASSWORD, worker: true });
     }
