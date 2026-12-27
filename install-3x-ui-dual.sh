@@ -1172,8 +1172,6 @@ cat >"$SUMMARY" <<EOF
 面板地址:   $PANEL_URL
 面板账号:   $PANEL_USER
 面板密码:   $PANEL_PASS
-面板监听:   $PANEL_LISTEN_DESC
-订阅监听:   $SUB_LISTEN_DESC
 v2rayN 订阅: $SUB_BASE/$SUB_PATH/${SUB_ID:-（尚未生成）}
 Clash 订阅:  $SUB_BASE/$CLASH_PATH/${SUB_ID:-（尚未生成）}（含分流规则与 DNS 配置）
 节点域名:   $NODE_HOST（灰云 A -> $PUBLIC_IP）
