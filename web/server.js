@@ -251,7 +251,7 @@ const handler = (req, res) => {
     loginFailed(req);
     return json(res, 401, { error: "密码不对" });
   }
-  const adminOnly = ["/api/settings", "/api/password", "/api/restart", "/api/jobs", "/api/update"];
+  const adminOnly = ["/api/settings", "/api/password", "/api/restart", "/api/jobs", "/api/update", "/api/cert"];
   if (adminOnly.includes(url.pathname) && !requireAdmin(req, res)) return;
   if (req.method === "POST" && url.pathname === "/api/restart") {
     json(res, 200, { ok: true });
@@ -301,6 +301,33 @@ const handler = (req, res) => {
       { cwd: __dirname, timeout: 180000 }, () => {
         setTimeout(() => process.exit(0), 300);  // systemd 拉起新版
       });
+    return;
+  }
+  if (req.method === "POST" && url.pathname === "/api/cert") {
+    let body = "";
+    req.on("data", (d) => { body += d; if (body.length > 10000) req.destroy(); });
+    req.on("end", () => {
+      let cfg;
+      try { cfg = JSON.parse(body); } catch { return json(res, 400, { error: "JSON 格式不对" }); }
+      const domain = (cfg.domain || "").trim();
+      if (!/^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(domain)) {
+        return json(res, 400, { error: "域名不对" });
+      }
+      json(res, 200, { ok: true, log: "证书申请中，约 1 分钟后刷新" });
+      const { exec } = require("child_process");
+      const env = cfg.cfToken ? `CF_Token=${shellQuote(cfg.cfToken)} ` : "";
+      const dns = cfg.cfToken ? "--dns dns_cf" : "--standalone";
+      const cmd =
+        `command -v acme.sh >/dev/null || curl -fsSL https://get.acme.sh | sh -s email=admin@${domain}; ` +
+        `export PATH="$HOME/.acme.sh:$PATH"; mkdir -p /etc/ssl/node; ` +
+        `${env}acme.sh --issue ${dns} -d ${shellQuote(domain)} --keylength ec-256 --force; ` +
+        `acme.sh --install-cert -d ${shellQuote(domain)} --ecc ` +
+        `--fullchain-file /etc/ssl/node/fullchain.pem --key-file /etc/ssl/node/key.pem`;
+      exec(cmd, { timeout: 300000, shell: "/bin/bash" }, (err, stdout, stderr) => {
+        console.log("证书申请", domain, err ? "失败" : "完成");
+        console.log((stdout + stderr).slice(-1000));
+      });
+    });
     return;
   }
   if (req.method === "POST" && url.pathname === "/api/test-ssh") {

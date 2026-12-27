@@ -56,6 +56,11 @@ button.loading{animation:btnpulse .8s ease-in-out infinite;pointer-events:none}
 <label>允许对接的 Pages 域名（空=不对接，只同源）</label><input id="allowedOrigin" placeholder="https://xxx.pages.dev">
 <label>搭建脚本地址（空=官方仓库默认）</label><input id="scriptUrl" placeholder="https://raw.githubusercontent.com/hello-y4/3x-ui-oneclick/main/install-3x-ui-dual.sh">
 </fieldset>
+<fieldset><legend>证书申请</legend>
+<label>域名</label><input id="cert_domain" placeholder="example.com">
+<label>Cloudflare API token（空=80 端口验证，需域名指向本机）</label><input id="cert_token" type="password">
+<button id="cert_btn" style="margin-top:12px">申请证书</button>
+</fieldset>
 <fieldset><legend>部署日志</legend>
 <label style="margin-bottom:10px"><input type="checkbox" id="saveLogs" style="width:auto;height:auto"> 持久保存部署记录（加密存，重启不丢；不勾不保存）</label>
 <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin-bottom:10px">
@@ -127,6 +132,14 @@ async function setPass(pw){
 $("save_pass").onclick=()=>{
   if($("new_pass").value.length<8){$("msg").textContent="密码至少 8 位";return;}
   setPass($("new_pass").value);
+};
+$("cert_btn").onclick=async()=>{
+  const r=await fetch("/api/cert",{method:"POST",
+    headers:{"Content-Type":"application/json","x-admin-token":token},
+    body:JSON.stringify({domain:$("cert_domain").value,cfToken:$("cert_token").value})});
+  const j=await r.json().catch(()=>({}));
+  toast(j.log||j.error||"已提交");
+  $("msg").textContent=j.log||j.error||"";
 };
 $("load_logs").onclick=async()=>{
   const r=await fetch("/api/jobs",{headers:{"x-admin-token":token}});
