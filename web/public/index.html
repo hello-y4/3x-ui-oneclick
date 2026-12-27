@@ -43,7 +43,7 @@ white-space:pre-wrap;border-radius:14px;border:1px solid var(--border);font-size
 <div><label>端口</label><input id="ssh_port" value="22"></div></div>
 <div class="row"><div><label>用户</label><input id="ssh_user" value="root"></div>
 <div><label>密码（或填私钥）</label><input id="ssh_pass" type="password"></div></div>
-<label>私钥（可选）</label><div style="position:relative"><textarea id="ssh_key" rows="3" style="padding-right:110px"></textarea><label for="key_file" style="position:absolute;right:10px;top:10px;background:#14705c;color:#fff;padding:6px 14px;border-radius:999px;cursor:pointer;font-size:13px">上传私钥</label><input type="file" id="key_file" style="display:none"></div>
+<label>私钥（可选）</label><div style="position:relative"><textarea id="ssh_key" rows="3" style="padding-right:110px"></textarea><label for="key_file" style="position:absolute;right:8px;bottom:8px;background:#14705c;color:#fff;padding:3px 10px;border-radius:999px;cursor:pointer;font-size:12px">上传私钥</label><input type="file" id="key_file" style="display:none"></div>
 </fieldset>
 <fieldset><legend>搭建参数</legend>
 <div class="row"><div><label>模式</label><select id="MODE">
@@ -89,7 +89,7 @@ transform="rotate(-90 38 38)" style="transition:stroke-dashoffset .6s ease"/></s
 <div style="width:min(860px,100%);background:#07231d;border:1px solid var(--border);border-radius:16px;overflow:hidden;box-shadow:0 24px 60px rgba(0,0,0,.4)">
 <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 14px;background:rgba(255,255,255,.06)">
 <span style="color:#cdeedd;font-weight:600">部署终端</span>
-<button id="term_close" style="width:auto;padding:6px 14px;font-size:14px;">关闭</button></div>
+<button id="term_close" style="width:auto;padding:3px 10px;font-size:14px;">关闭</button></div>
 <div id="term_log" style="color:#cdeedd;padding:14px;height:min(60vh,520px);overflow:auto;white-space:pre-wrap;font-family:ui-monospace,monospace;font-size:13px">暂无部署日志</div>
 <div style="display:flex;flex-wrap:nowrap;gap:6px;padding:10px 14px 0;background:rgba(255,255,255,.06);overflow-x:auto">
 <button class="cmdchip" data-cmd="apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y" style="width:auto;flex:none;padding:6px 10px;font-size:13px;">系统更新</button>
