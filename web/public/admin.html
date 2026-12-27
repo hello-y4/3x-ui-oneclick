@@ -51,9 +51,6 @@ button.loading{animation:btnpulse .8s ease-in-out infinite;pointer-events:none}
 </fieldset>
 <fieldset><legend>服务</legend>
 <label>端口（改后点确定，保存并重启生效）</label><div class="inwrap"><input id="port" type="number"><button id="save_port">确定</button></div>
-<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px">
-<button id="update" class="ghost" style="margin:0">更新（git pull）</button>
-<button id="restart" class="ghost" style="margin:0">重启服务</button></div>
 </fieldset>
 <fieldset><legend>脚本</legend>
 <label>搭建脚本地址（空=官方仓库默认）</label><input id="scriptUrl" placeholder="https://raw.githubusercontent.com/hello-y4/3x-ui-oneclick/main/install-3x-ui-dual.sh">
@@ -72,7 +69,10 @@ button.loading{animation:btnpulse .8s ease-in-out infinite;pointer-events:none}
 <button id="clear_logs" class="ghost" style="margin:0">清除记录</button></div>
 <div id="logs" style="background:#07231d;color:#cdeedd;padding:14px;height:380px;overflow:auto;white-space:pre-wrap;border-radius:14px;font-size:13px">点刷新日志查看</div>
 </fieldset>
-<button id="save">保存设置</button>
+<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px">
+<button id="update" class="ghost" style="margin:0">更新（git pull）</button>
+<button id="restart" class="ghost" style="margin:0">重启服务</button>
+<button id="save">保存设置</button></div>
 <p id="msg"></p>
 </div>
 <script>
