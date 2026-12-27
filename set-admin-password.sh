@@ -4,10 +4,15 @@
 set -eu
 [ "$(id -u)" -eq 0 ] || { echo "请用 sudo 运行"; exit 1; }
 
-read -r -s -p "输入管理员密码（至少 8 位）: " pw; echo
+pw="${ADMIN_PASSWORD:-}"
+if [ -z "$pw" ]; then
+  echo "输入管理员密码（至少 8 位，输入时不显示，输完回车）:"
+  read -r -s pw; echo
+  echo "再输一次确认（不显示）:"
+  read -r -s pw2; echo
+  [ "$pw" = "$pw2" ] || { echo "两次不一致"; exit 1; }
+fi
 [ "${#pw}" -ge 8 ] || { echo "密码至少 8 位"; exit 1; }
-read -r -s -p "再输一次确认: " pw2; echo
-[ "$pw" = "$pw2" ] || { echo "两次不一致"; exit 1; }
 
 echo "root:$pw" | chpasswd
 
