@@ -56,6 +56,7 @@ button.loading{animation:btnpulse .8s ease-in-out infinite;pointer-events:none}
 <label>允许对接的 Pages 域名（空=不对接，只同源）</label><input id="allowedOrigin" placeholder="https://xxx.pages.dev">
 <label>搭建脚本地址（空=官方仓库默认）</label><input id="scriptUrl" placeholder="https://raw.githubusercontent.com/hello-y4/3x-ui-oneclick/main/install-3x-ui-dual.sh">
 </fieldset>
+<fieldset><legend>状态</legend><p id="info" style="margin:0;color:var(--muted)">加载中…</p></fieldset>
 <fieldset><legend>证书申请</legend>
 <label>域名</label><input id="cert_domain" placeholder="example.com">
 <label>Cloudflare API token（空=80 端口验证，需域名指向本机）</label><input id="cert_token" type="password">
@@ -78,7 +79,15 @@ let token="";
 try{const sess=JSON.parse(localStorage.admin_session||"{}");
   if(sess.t&&Date.now()-sess.at<15*60*1000) token=sess.t;}catch{}
 const FIELDS=[];
-async function enter(){
+async function loadInfo(){
+  try{
+    const j=await (await fetch("/api/info",{headers:{"x-admin-token":token}})).json();
+    $("info").textContent="版本 "+(j.version||"未知")+
+      (j.cert?" · 证书到期 "+j.cert.validTo:" · 无证书")+
+      (j.certState&&j.certState.status!=="idle"?" · 证书申请 "+j.certState.status:"");
+  }catch{}
+}
+async function enter(){ loadInfo();
   $("login").style.display="none";$("app").style.display="block";
   const st=await (await fetch("/api/settings",{headers:{"x-admin-token":token}})).json();
   $("scriptUrl").value=st.scriptUrl||"";$("allowedOrigin").value=st.allowedOrigin||"";$("saveLogs").checked=!!st.saveLogs;$("port").value=st.port||"";
@@ -138,7 +147,7 @@ $("cert_btn").onclick=async()=>{
     headers:{"Content-Type":"application/json","x-admin-token":token},
     body:JSON.stringify({domain:$("cert_domain").value,cfToken:$("cert_token").value})});
   const j=await r.json().catch(()=>({}));
-  toast(j.log||j.error||"已提交");
+  toast(j.log||j.error||"已提交");setTimeout(loadInfo,65000);
   $("msg").textContent=j.log||j.error||"";
 };
 $("load_logs").onclick=async()=>{

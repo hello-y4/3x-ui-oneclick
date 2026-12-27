@@ -21,7 +21,7 @@ border-radius:10px;background:var(--mint-50);color:var(--ink);font-size:15px}
 textarea{height:auto}
 input:focus,select:focus,textarea:focus{outline:2px solid var(--mint-300)}
 .row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
-@media(max-width:560px){.row{grid-template-columns:1fr}}
+@media(max-width:560px){.row{grid-template-columns:1fr}button{font-size:15px;padding:12px 8px}#ring{width:64px;height:64px}}
 input[type=checkbox]{width:18px;height:18px;accent-color:var(--mint-500);vertical-align:-3px;margin-right:6px;cursor:pointer}
 button{width:100%;padding:13px;font-size:17px;font-weight:600;cursor:pointer;border:0;
 border-radius:12px;color:#fff;background:linear-gradient(135deg,var(--mint-500),#14705c);
@@ -104,6 +104,7 @@ transform="rotate(-90 38 38)" style="transition:stroke-dashoffset .6s ease"/></s
 <input id="term_cmd" placeholder="输入命令，回车执行" style="flex:1;background:#0a2e26;color:#e2fff4;border-color:rgba(79,211,165,.4)">
 <button id="term_send" style="width:auto;padding:0 18px">执行</button></div>
 </div></div>
+<div id="result" style="display:none;margin-top:12px;padding:12px 14px;background:var(--mint-50);border:1px solid var(--border);border-radius:12px"></div>
 <p id="prog" style="text-align:center;color:var(--muted);margin:10px 0 0;min-height:1.4em"></p>
 <script>
 const $=id=>document.getElementById(id);
@@ -211,7 +212,15 @@ $("go").onclick=async()=>{
       setBar(st.status==="running"?Math.min(95,5+st.lines):100);
       if(st.status!=="running"){
         clearInterval(timer);
-        $("prog").textContent=st.status==="done"?"部署完成，详情看后台日志":"部署失败，详情看后台日志";
+        $("prog").textContent=st.status==="done"?"部署完成":"部署失败，详情看后台日志";
+        if(st.result&&st.result.length){
+          $("result").style.display="block";
+          $("result").innerHTML=st.result.map(l=>"<div>"+l+"</div>").join("")+
+            '<button id="copy_result" style="margin-top:10px">复制结果</button>';
+          $("copy_result").onclick=async()=>{
+            await navigator.clipboard.writeText(st.result.join("\n"));
+            toast("已复制");};
+        }
       }
     }catch{clearInterval(timer);}
   },2000);

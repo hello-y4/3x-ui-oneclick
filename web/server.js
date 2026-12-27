@@ -111,6 +111,7 @@ function json(res, code, obj) {
   res.writeHead(code, { "Content-Type": "application/json; charset=utf-8" });
   res.end(JSON.stringify(obj));
 }
+let certState = { status: "idle", domain: "", log: "" };
 const sessions = new Map();  // token -> expiry
 function authed(req) {
   if (!PASSWORD_HASH) return false;  // 未设密码先去 /admin 设置
@@ -251,7 +252,7 @@ const handler = (req, res) => {
     loginFailed(req);
     return json(res, 401, { error: "密码不对" });
   }
-  const adminOnly = ["/api/settings", "/api/password", "/api/restart", "/api/jobs", "/api/update", "/api/cert"];
+  const adminOnly = ["/api/settings", "/api/password", "/api/restart", "/api/jobs", "/api/update", "/api/cert", "/api/info"];
   if (adminOnly.includes(url.pathname) && !requireAdmin(req, res)) return;
   if (req.method === "POST" && url.pathname === "/api/restart") {
     json(res, 200, { ok: true });
@@ -313,6 +314,7 @@ const handler = (req, res) => {
       if (!/^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(domain)) {
         return json(res, 400, { error: "域名不对" });
       }
+      certState = { status: "running", domain, log: "申请中" };
       json(res, 200, { ok: true, log: "证书申请中，约 1 分钟后刷新" });
       const { exec } = require("child_process");
       const env = cfg.cfToken ? `CF_Token=${shellQuote(cfg.cfToken)} ` : "";
@@ -324,11 +326,27 @@ const handler = (req, res) => {
         `acme.sh --install-cert -d ${shellQuote(domain)} --ecc ` +
         `--fullchain-file /etc/ssl/node/fullchain.pem --key-file /etc/ssl/node/key.pem`;
       exec(cmd, { timeout: 300000, shell: "/bin/bash" }, (err, stdout, stderr) => {
+        certState = { status: err ? "failed" : "done", domain,
+                      log: (stdout + stderr).slice(-500) };
         console.log("证书申请", domain, err ? "失败" : "完成");
         console.log((stdout + stderr).slice(-1000));
       });
     });
     return;
+  }
+  if (req.method === "GET" && url.pathname === "/api/info") {
+    let cert = null;
+    try {
+      const x = new crypto.X509Certificate(fs.readFileSync(CERT_FILE));
+      cert = { subject: x.subject, validTo: x.validTo };
+    } catch {}
+    let version = "";
+    try {
+      const { execSync } = require("child_process");
+      version = execSync("git -C " + path.join(__dirname, "..") + " rev-parse --short HEAD",
+        { timeout: 5000 }).toString().trim();
+    } catch {}
+    return json(res, 200, { version, cert, certState });
   }
   if (req.method === "POST" && url.pathname === "/api/test-ssh") {
     let body = "";
@@ -389,7 +407,9 @@ const handler = (req, res) => {
       return json(res, 401, { error: "令牌不对" });
     }
     const lines = job.log.split("\n").filter(Boolean).length;
-    return json(res, 200, { status: job.status, lines });
+    const result = job.log.split("\n")
+      .filter((l) => /面板|订阅|Clash/.test(l) && /https?:\/\//.test(l));
+    return json(res, 200, { status: job.status, lines, result });
   }
   const me = url.pathname.match(/^\/api\/jobs\/([\w-]+)\/exec$/);
   if (req.method === "POST" && me) {
