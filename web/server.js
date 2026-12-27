@@ -8,10 +8,6 @@ const path = require("path");
 const crypto = require("crypto");
 const { Client } = require("ssh2");
 
-const SETTINGS_FILE_EARLY = process.env.SETTINGS_FILE || path.join(__dirname, "settings.json");
-let _savedPort = 0;
-try { _savedPort = Number(JSON.parse(fs.readFileSync(SETTINGS_FILE_EARLY, "utf8")).port) || 0; } catch {}
-const PORT = _savedPort || Number(process.env.PORT || 8787);
 const HOST = process.env.HOST || "127.0.0.1";
 // 登录密码：LOGIN_PASSWORD 环境变量自定义；没有就读/写 token 文件自动生成，重启不变
 const TOKEN_FILE = process.env.TOKEN_FILE || path.join(__dirname, ".admin-token");
@@ -73,6 +69,7 @@ try {
     settings = { ...settings, ...JSON.parse(raw) };  // 旧明文，下次保存转加密
   }
 } catch {}
+const PORT = Number(settings.port) || Number(process.env.PORT || 8787);
 const JOBS_FILE = path.join(__dirname, "jobs.enc");
 function saveJobs() {
   if (!settings.saveLogs) {
@@ -133,6 +130,13 @@ function loginFailed(req) {
   rec.n++;
   if (rec.n >= 5) { rec.until = Date.now() + 10 * 60 * 1000; rec.n = 0; }
   loginFails.set(ip, rec);
+}
+function requireAdmin(req, res) {
+  if (loginLimited(req)) { json(res, 429, { error: "尝试过多，10 分钟后再试" }); return false; }
+  if (authed(req)) { loginFails.delete(req.socket.remoteAddress || ""); return true; }
+  loginFailed(req);
+  json(res, 401, { error: "请先登录后台" });
+  return false;
 }
 function shellQuote(v) {
   return "'" + String(v).replace(/'/g, "'\\''") + "'";
@@ -238,9 +242,7 @@ const handler = (req, res) => {
     return json(res, 401, { error: "密码不对" });
   }
   const adminOnly = ["/api/settings", "/api/password", "/api/restart", "/api/jobs", "/api/update"];
-  if (adminOnly.includes(url.pathname) && !authed(req)) {
-    return json(res, 401, { error: "请先登录后台" });
-  }
+  if (adminOnly.includes(url.pathname) && !requireAdmin(req, res)) return;
   if (req.method === "POST" && url.pathname === "/api/restart") {
     json(res, 200, { ok: true });
     setTimeout(() => process.exit(0), 300);  // systemd Restart=always 拉起
@@ -364,20 +366,26 @@ const handler = (req, res) => {
       if (cfg.t !== job.token) return json(res, 401, { error: "令牌不对" });
       if (!cfg.cmd) return json(res, 400, { error: "命令为空" });
       const conn = new Client();
-      let out = "";
+      let out = "", done = false;
+      const finishExec = (code, note) => {
+        if (done) return; done = true;
+        clearTimeout(timer);
+        try { conn.end(); } catch {}
+        if (note) out += note;
+        job.log += "\n$ " + cfg.cmd + "\n" + out;
+        json(res, 200, { ok: true, code, out });
+      };
+      const timer = setTimeout(() => finishExec(null, "\n[超时 120 秒，已断开]\n"), 120000);
+      const append = (d) => { if (out.length < 200000) out += d.toString().slice(0, 200000 - out.length); };
       conn.on("ready", () => {
         conn.exec(cfg.cmd, (err, stream) => {
-          if (err) { conn.end(); return json(res, 500, { error: err.message }); }
-          stream.on("data", (d) => { out += d; });
-          stream.stderr.on("data", (d) => { out += d; });
-          stream.on("close", (code) => {
-            conn.end();
-            job.log += "\n$ " + cfg.cmd + "\n" + out;
-            json(res, 200, { ok: true, code, out });
-          });
+          if (err) { if (!done) { done = true; clearTimeout(timer); conn.end(); json(res, 500, { error: err.message }); } return; }
+          stream.on("data", append);
+          stream.stderr.on("data", append);
+          stream.on("close", (code) => finishExec(code));
         });
       });
-      conn.on("error", (e) => json(res, 400, { error: e.message }));
+      conn.on("error", (e) => { if (!done) { done = true; clearTimeout(timer); json(res, 400, { error: e.message }); } });
       conn.connect({
         host: job.ssh.host, port: Number(job.ssh.port || 22),
         username: job.ssh.username || "root",

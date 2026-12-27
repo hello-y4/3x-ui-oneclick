@@ -69,7 +69,9 @@ button.loading{animation:btnpulse .8s ease-in-out infinite;pointer-events:none}
 </div>
 <script>
 const $=id=>document.getElementById(id);
-let token="";localStorage.removeItem("login_token");
+let token="";
+try{const sess=JSON.parse(localStorage.admin_session||"{}");
+  if(sess.t&&Date.now()-sess.at<15*60*1000) token=sess.t;}catch{}
 const FIELDS=[];
 async function enter(){
   $("login").style.display="none";$("app").style.display="block";
@@ -79,7 +81,7 @@ async function enter(){
 }
 async function tryLogin(pw){
   const r=await fetch("/api/login",{method:"POST",headers:{"x-admin-token":pw}});
-  if(r.ok){token=pw;enter();return true;}
+  if(r.ok){token=pw;localStorage.admin_session=JSON.stringify({t:pw,at:Date.now()});enter();return true;}
   return false;
 }
 $("login_btn").onclick=async()=>{
@@ -88,7 +90,7 @@ $("login_btn").onclick=async()=>{
 $("login_pass").onkeydown=e=>{if(e.key==="Enter")$("login_btn").click();};
 (async()=>{
   const st=await (await fetch("/api/status")).json().catch(()=>({}));
-  if(st.setup){localStorage.removeItem("login_token");token="";
+  if(st.setup){localStorage.removeItem("admin_session");token="";
     document.querySelector("#login p").textContent="首次使用：设置后台密码（至少 8 位）";
     $("login_btn").textContent="设置密码并进入";
     $("login_btn").onclick=async()=>{
@@ -101,6 +103,7 @@ $("login_pass").onkeydown=e=>{if(e.key==="Enter")$("login_btn").click();};
     };
     return;
   }
+  if(token) tryLogin(token);
 })();
 $("save").onclick=async()=>{
   const defaults={};
