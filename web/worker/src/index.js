@@ -52,7 +52,7 @@ export default {
           await ssh.close();
           return Response.json({ ok: true });
         }
-        const ch = await ssh.execStream(cfg.cmd || "");
+        const ch = await ssh.execStream("export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH; "+(cfg.cmd||""));
         await ch.eof();
         let out = "";
         const pump = async (stream) => {
