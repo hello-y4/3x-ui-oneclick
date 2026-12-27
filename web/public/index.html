@@ -175,9 +175,13 @@ async function termExec(){
 $("term_send").onclick=termExec;
 document.querySelectorAll(".cmdchip").forEach(b=>b.onclick=()=>{
   if(b.id==="uninstall_chip"){
-    const c=prompt("选择卸载：1=3x-ui 2=cloudflared 3=Web UI 4=全选 0=取消","1");
-    if(!c||c==="0")return;
-    b.dataset.cmd="curl -fsSL https://raw.githubusercontent.com/hello-y4/3x-ui-oneclick/main/uninstall.sh -o /tmp/uninstall.sh && echo "+c+" | bash /tmp/uninstall.sh";
+    $("term_log").innerHTML="选择卸载：<br>"+
+      [1,2,3,4].map(n=>'<button class="cmdchip" data-uninstall="'+n+'" style="width:auto;padding:6px 12px;margin:6px 6px 0 0">'+
+        ({1:"1 卸载 3x-ui",2:"2 卸载 cloudflared",3:"3 卸载 Web UI",4:"4 全选"})[n]+"</button>").join("");
+    document.querySelectorAll("[data-uninstall]").forEach(x=>x.onclick=()=>{
+      $("term_cmd").value="curl -fsSL https://raw.githubusercontent.com/hello-y4/3x-ui-oneclick/main/uninstall.sh -o /tmp/uninstall.sh && echo "+x.dataset.uninstall+" | bash /tmp/uninstall.sh";
+      termExec();});
+    return;
   }
   $("term_cmd").value=b.dataset.cmd;termExec();});
 $("term_cmd").onkeydown=e=>{if(e.key==="Enter")termExec();};
