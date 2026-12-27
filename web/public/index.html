@@ -66,7 +66,10 @@ white-space:pre-wrap;border-radius:14px;border:1px solid var(--border);font-size
 <div class="row"><div><label>版本</label><select id="XUI_SOURCE">
 <option value="official">官方最新</option><option value="mirror">本地仓库现有</option></select></div>
 <div><label>REALITY 目标</label><input id="REALITY_DEST" value="aws.amazon.com:443"></div></div>
-<label>Tunnel 版子域名前缀 面板/订阅/节点（空=随机，逗号分隔）</label><input id="subs" placeholder="mb,sub,node">
+<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px">
+<div><label>面板前缀（空=随机）</label><input id="panel_sub" placeholder="mb"></div>
+<div><label>订阅前缀（空=随机）</label><input id="sub_sub" placeholder="sub"></div>
+<div><label>节点前缀（空=随机）</label><input id="node_sub" placeholder="node"></div></div>
 <label>Cloudflare API token（空=手动 DNS/证书；纯版权限：区域读取+DNS编辑，Tunnel 版再加 Tunnel编辑+Access应用和策略编辑）</label><input id="CF_API_TOKEN" type="password">
 <label>Access 邮箱（Tunnel 全自动时填）</label><input id="ACCESS_EMAIL">
 <label style="display:flex;align-items:center;gap:2px;margin-top:14px;padding:10px 12px;background:var(--mint-50);border:1px solid var(--border);border-radius:10px;cursor:pointer;color:var(--ink)"><input type="checkbox" id="RECONFIGURE">已有安装，重新配置</label>
