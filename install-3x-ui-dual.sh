@@ -1593,3 +1593,4 @@ trap - ERR
 log "完成。汇总（含全部凭据）已写到 $SUMMARY"
 echo
 cat "$SUMMARY"
+log "部署完成"
