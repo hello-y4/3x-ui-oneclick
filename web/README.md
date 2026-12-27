@@ -19,7 +19,8 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8787/   # 返回 200 �
 ## 二、VPS 部署（不用 Docker，一键脚本）
 
 ```bash
-PORT=8443 bash <(curl -fsSL https://raw.githubusercontent.com/hello-y4/3x-ui-oneclick/main/web/install-web.sh)
+curl -fsSL https://raw.githubusercontent.com/hello-y4/3x-ui-oneclick/main/web/install-web.sh -o /tmp/install-web.sh && sudo bash /tmp/install-web.sh
+# 修改端口: PORT=端口 sudo -E bash /tmp/install-web.sh
 ```
 
 自动装 Node、拉仓库、装依赖、建 systemd 服务并启动。PORT 不填默认 8443。主页开放 SSH 部署；后台 `/admin` 首次设置密码（至少 8 位），密码哈希存、设置加密存，后台管密码/端口/脚本地址/Pages 放行域名。已有 `/etc/ssl/node` 域名证书时自动 HTTPS。

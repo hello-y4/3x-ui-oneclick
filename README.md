@@ -10,7 +10,7 @@ Debian/Ubuntu VPS 上一键搭建 3x-ui，两种模式二选一：
 ## 一键部署（VPS 上执行）
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/hello-y4/3x-ui-oneclick/main/install-3x-ui-dual.sh)
+curl -fsSL https://raw.githubusercontent.com/hello-y4/3x-ui-oneclick/main/install-3x-ui-dual.sh -o /tmp/install-3x-ui-dual.sh && sudo bash /tmp/install-3x-ui-dual.sh
 ```
 
 3x-ui 本体由脚本自动拉取最新版官方 release 并校验安装，无需手动下载。
@@ -59,7 +59,7 @@ ACCESS_EMAIL=you@example.com ASSUME_YES=1 sudo -E bash install-3x-ui-dual.sh
 BBR、系统更新、上海时区+时间同步、Swap 添加/删除、开放本机防火墙：
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/hello-y4/3x-ui-oneclick/main/vps-optimize.sh)
+curl -fsSL https://raw.githubusercontent.com/hello-y4/3x-ui-oneclick/main/vps-optimize.sh -o /tmp/vps-optimize.sh && sudo bash /tmp/vps-optimize.sh
 ```
 
 ## Web UI 版

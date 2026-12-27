@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # 3x-ui Web UI 一键安装（VPS，Node + systemd）
 # 用法: bash <(curl -fsSL https://raw.githubusercontent.com/hello-y4/3x-ui-oneclick/main/web/install-web.sh)
-# 自定义端口: PORT=8443 bash <(curl -fsSL .../install-web.sh)；登录密码首次打开网页设置
+# 修改端口: PORT=端口 sudo -E bash install-web.sh；不填默认 8787；登录密码首次打开网页设置
 set -euo pipefail
-PORT="${PORT:-8443}"
+PORT="${PORT:-8787}"
 DIR="${DIR:-/root/3x-ui-oneclick}"
 
 rm -f /etc/apt/sources.list.d/cloudflared.list
