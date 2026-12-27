@@ -43,7 +43,7 @@ white-space:pre-wrap;border-radius:14px;border:1px solid var(--border);font-size
 <div><label>端口</label><input id="ssh_port" value="22"></div></div>
 <div class="row"><div><label>用户</label><input id="ssh_user" value="root"></div>
 <div><label>密码（或填私钥）</label><input id="ssh_pass" type="password"></div></div>
-<label>私钥（可选）</label><textarea id="ssh_key" rows="3"></textarea>
+<label>私钥（可选）<input type="file" id="key_file" style="width:auto"></label><textarea id="ssh_key" rows="3"></textarea>
 </fieldset>
 <fieldset><legend>搭建参数</legend>
 <div class="row"><div><label>模式</label><select id="MODE">
@@ -261,6 +261,7 @@ document.addEventListener("click",e=>{
   const b=e.target.closest("button");if(!b)return;
   b.classList.add("loading");setTimeout(()=>b.classList.remove("loading"),1200);
 });
+$("key_file").onchange=async e=>{const f=e.target.files[0];if(f)$("ssh_key").value=await f.text();};
 </script><script>
 fetch("/api/status").then(async r=>{
   if(!r.ok){document.getElementById("admin_link").style.display="none";return;}
