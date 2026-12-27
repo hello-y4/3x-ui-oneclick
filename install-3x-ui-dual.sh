@@ -1128,10 +1128,13 @@ systemctl restart x-ui
 
 PANEL_BASE="http://127.0.0.1:$PANEL_PORT/$BASE_PATH"
 wait_panel() {
-  local i code
+  local i code scheme
   for i in $(seq 1 30); do
-    code="$(curl -sk -o /dev/null -w '%{http_code}' --max-time 3 "$PANEL_BASE/" || true)"
-    [[ "$code" =~ ^(200|301|302|307|308)$ ]] && return 0
+    for scheme in http https; do
+      PANEL_BASE="$scheme://127.0.0.1:$PANEL_PORT/$BASE_PATH"
+      code="$(curl -sk -o /dev/null -w '%{http_code}' --max-time 3 "$PANEL_BASE/" || true)"
+      [[ "$code" =~ ^(200|301|302|307|308)$ ]] && return 0
+    done
     sleep 1
   done
   die "面板 30 秒内未响应，查日志：journalctl -u x-ui -n 50 --no-pager"
