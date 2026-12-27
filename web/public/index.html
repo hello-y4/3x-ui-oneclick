@@ -97,7 +97,7 @@ transform="rotate(-90 38 38)" style="transition:stroke-dashoffset .6s ease"/></s
 <div style="display:flex;flex-wrap:nowrap;gap:6px;padding:10px 14px 0;background:rgba(255,255,255,.06);overflow-x:auto">
 <button class="cmdchip" data-cmd="sudo apt update && sudo apt upgrade -y" style="width:auto;flex:none;padding:6px 10px;font-size:13px;">系统更新</button>
 <button class="cmdchip" data-cmd="reboot" style="width:auto;flex:none;padding:6px 10px;font-size:13px;">系统重启</button>
-<button class="cmdchip" data-cmd="sh -c 'echo \"net.core.default_qdisc=fq\" >> /etc/sysctl.conf' && sh -c 'echo \"net.ipv4.tcp_congestion_control=bbr\" >> /etc/sysctl.conf' && sysctl -p && lsmod | grep bbr" style="width:auto;flex:none;padding:6px 10px;font-size:13px;">安装BBR</button>
+<button class="cmdchip" data-cmd="echo net.core.default_qdisc=fq >> /etc/sysctl.conf && echo net.ipv4.tcp_congestion_control=bbr >> /etc/sysctl.conf && sysctl -p && lsmod | grep bbr" style="width:auto;flex:none;padding:6px 10px;font-size:13px;">安装BBR</button>
 <button class="cmdchip" data-cmd="timedatectl set-timezone Asia/Shanghai 2>/dev/null || ln -sf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime; timedatectl set-ntp true 2>/dev/null; date" style="width:auto;flex:none;padding:6px 10px;font-size:13px;">同步上海时区</button>
 <button class="cmdchip" data-cmd="wget https://raw.githubusercontent.com/zhucaidan/swap.sh/main/swap.sh && bash swap.sh" style="width:auto;flex:none;padding:6px 10px;font-size:13px;">添加/删除虚拟内存</button>
 <button class="cmdchip" data-cmd="wget -N --no-check-certificate https://raw.githubusercontent.com/ToyoDAdoubiBackup/doubi/master/ssh_port.sh && chmod +x ssh_port.sh && bash ssh_port.sh" style="width:auto;flex:none;padding:6px 10px;font-size:13px;">SSH端口修改</button>
