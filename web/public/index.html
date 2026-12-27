@@ -148,7 +148,19 @@ $("ring").onclick=()=>{
 $("term_close").onclick=()=>$("term").style.display="none";
 async function termExec(){
   const cmd=$("term_cmd").value.trim();if(!cmd)return;
-  if(!curJob){$("term_log").textContent+="\n先部署一次才能执行命令";return;}
+  if(!curJob){
+    // Worker 版无任务记录：直接带 SSH 执行
+    $("term_cmd").value="";
+    $("term_log").textContent+="\n$ "+cmd+"\n";
+    const r=await fetch(base+"/api/exec",{method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({cmd,ssh:{host:$("ssh_host").value,port:$("ssh_port").value,
+        username:$("ssh_user").value,password:$("ssh_pass").value,privateKey:$("ssh_key").value}})});
+    const j=await r.json().catch(()=>({}));
+    $("term_log").textContent+=(j.out||j.error||"")+"\n";
+    $("term_log").scrollTop=$("term_log").scrollHeight;
+    return;
+  }
   $("term_cmd").value="";
   $("term_log").textContent+="\n$ "+cmd+"\n";
   const r=await fetch(base+"/api/jobs/"+curJob.id+"/exec",{method:"POST",

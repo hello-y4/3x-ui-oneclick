@@ -17,7 +17,7 @@ const quote = (v) => "'" + String(v).replace(/'/g, "'\\''") + "'";
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
-    if (url.pathname !== "/api/deploy" || req.method !== "POST") {
+    if (!["/api/deploy", "/api/test-ssh", "/api/exec"].includes(url.pathname) || req.method !== "POST") {
       return env.ASSETS.fetch(req);
     }
     let cfg;
@@ -26,6 +26,35 @@ export default {
     }
     if (!cfg.ssh?.host || (!cfg.ssh.password && !cfg.ssh.privateKey)) {
       return Response.json({ error: "SSH 主机和密码/私钥必填" }, { status: 400 });
+    }
+    if (url.pathname === "/api/test-ssh" || url.pathname === "/api/exec") {
+      try {
+        const ssh = await connect({
+          hostname: cfg.ssh.host, port: Number(cfg.ssh.port || 22),
+          username: cfg.ssh.username || "root",
+          password: cfg.ssh.password || undefined,
+          privateKey: cfg.ssh.privateKey ? { pem: cfg.ssh.privateKey } : undefined,
+          keepaliveIntervalMs: 30000,
+        });
+        if (url.pathname === "/api/test-ssh") {
+          await ssh.close();
+          return Response.json({ ok: true });
+        }
+        const ch = await ssh.execStream(cfg.cmd || "");
+        await ch.eof();
+        let out = "";
+        const pump = async (stream) => {
+          const reader = stream.getReader();
+          for (;;) { const { done, value } = await reader.read();
+            if (done) break; out += new TextDecoder().decode(value); }
+        };
+        await Promise.all([pump(ch.stdout), pump(ch.stderr)]);
+        const { code } = await ch.exit;
+        await ssh.close();
+        return Response.json({ ok: true, code, out: out.slice(0, 200000) });
+      } catch (e) {
+        return Response.json({ error: e?.message || String(e) }, { status: 400 });
+      }
     }
     const vars = { ASSUME_YES: "1" };
     for (const k of ALLOWED_ENV) {

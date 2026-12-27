@@ -111,9 +111,15 @@ function json(res, code, obj) {
   res.writeHead(code, { "Content-Type": "application/json; charset=utf-8" });
   res.end(JSON.stringify(obj));
 }
+const sessions = new Map();  // token -> expiry
 function authed(req) {
   if (!PASSWORD_HASH) return false;  // 未设密码先去 /admin 设置
   const t = req.headers["x-admin-token"] || "";
+  if (sessions.has(t)) {
+    if (sessions.get(t) > Date.now()) return true;
+    sessions.delete(t);
+    return false;
+  }
   const [, salt, hash] = PASSWORD_HASH.split("$");
   const calc = crypto.scryptSync(t, salt, 32);
   return crypto.timingSafeEqual(calc, Buffer.from(hash, "hex"));
@@ -237,7 +243,11 @@ const handler = (req, res) => {
   }
   if (req.method === "POST" && url.pathname === "/api/login") {
     if (loginLimited(req)) return json(res, 429, { error: "尝试过多，10 分钟后再试" });
-    if (authed(req)) return json(res, 200, { ok: true });
+    if (authed(req)) {
+      const token = crypto.randomBytes(24).toString("hex");
+      sessions.set(token, Date.now() + 15 * 60 * 1000);
+      return json(res, 200, { ok: true, session: token });
+    }
     loginFailed(req);
     return json(res, 401, { error: "密码不对" });
   }
@@ -287,7 +297,7 @@ const handler = (req, res) => {
   if (req.method === "POST" && url.pathname === "/api/update") {
     json(res, 200, { ok: true, log: "更新中，完成后自动重启" });
     const { exec } = require("child_process");
-    exec("git -C " + path.join(__dirname, "..") + " pull && npm install --omit=dev",
+    exec("git -C " + path.join(__dirname, "..") + " fetch origin && git -C " + path.join(__dirname, "..") + " reset --hard origin/main && npm install --omit=dev",
       { cwd: __dirname, timeout: 180000 }, () => {
         setTimeout(() => process.exit(0), 300);  // systemd 拉起新版
       });
@@ -422,6 +432,20 @@ try {
   server = https.createServer(
     { cert: fs.readFileSync(CERT_FILE), key: fs.readFileSync(KEY_FILE) }, handler);
 } catch { server = http.createServer(handler); }
+if (server instanceof https.Server) {
+  let certMtime = 0;
+  setInterval(() => {
+    try {
+      const m = fs.statSync(CERT_FILE).mtimeMs;
+      if (certMtime && m !== certMtime) {
+        server.setSecureContext({
+          cert: fs.readFileSync(CERT_FILE), key: fs.readFileSync(KEY_FILE) });
+        console.log("证书已更新，自动加载");
+      }
+      certMtime = m;
+    } catch {}
+  }, 60 * 1000);
+}
 server.listen(PORT, HOST, () => {
   console.log(`3x-ui Web UI: ${server instanceof https.Server ? "https" : "http"}://${HOST}:${PORT}`);
   console.log(SETUP_REQUIRED ? "首次运行：打开 /admin 设置后台密码" : "后台密码: " + (PASSWORD_HASH ? "已设置（哈希存）" : "未设置"));

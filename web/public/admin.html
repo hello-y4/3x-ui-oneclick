@@ -81,7 +81,10 @@ async function enter(){
 }
 async function tryLogin(pw){
   const r=await fetch("/api/login",{method:"POST",headers:{"x-admin-token":pw}});
-  if(r.ok){token=pw;localStorage.admin_session=JSON.stringify({t:pw,at:Date.now()});enter();return true;}
+  if(r.ok){const j=await r.json().catch(()=>({}));
+    token=j.session||pw;
+    localStorage.admin_session=JSON.stringify({t:token,at:Date.now()});
+    enter();return true;}
   return false;
 }
 $("login_btn").onclick=async()=>{
