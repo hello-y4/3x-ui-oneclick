@@ -31,6 +31,10 @@ button{transition:transform .12s,filter .12s}
 button:active{transform:scale(.96);filter:brightness(1.1)}
 @keyframes btnpulse{0%,100%{opacity:1}50%{opacity:.55}}
 button.loading{animation:btnpulse .8s ease-in-out infinite;pointer-events:none}
+.inwrap{position:relative}
+.inwrap input{padding-right:76px}
+.inwrap button{position:absolute;right:5px;top:50%;transform:translateY(-50%);width:auto;padding:5px 14px;font-size:13px;border-radius:8px}
+.inwrap button:active{transform:translateY(-50%) scale(.96)}
 </style></head><body>
 <div id="login">
 <header style="text-align:center"><h1 style="margin:0;font-size:28px">后台管理</h1>
@@ -43,11 +47,10 @@ button.loading{animation:btnpulse .8s ease-in-out infinite;pointer-events:none}
 <header style="text-align:center;margin:8px 0 4px"><h1 style="margin:0;font-size:28px">后台管理</h1>
 <p style="color:var(--muted);margin:6px 0 0"><a href="/" style="color:var(--mint-500)">返回搭建页面</a></p></header>
 <fieldset><legend>登录密码</legend>
-<label>新密码（至少 8 位）</label><input id="new_pass" type="password">
-<button id="save_pass" style="margin-top:12px">修改密码</button>
+<label>新密码（至少 8 位）</label><div class="inwrap"><input id="new_pass" type="password"><button id="save_pass">确定</button></div>
 </fieldset>
 <fieldset><legend>服务</legend>
-<label>端口（改后保存并重启生效）</label><input id="port" type="number">
+<label>端口（改后点确定，保存并重启生效）</label><div class="inwrap"><input id="port" type="number"><button id="save_port">确定</button></div>
 <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px">
 <button id="update" class="ghost" style="margin:0">更新（git pull）</button>
 <button id="restart" class="ghost" style="margin:0">重启服务</button></div>
@@ -136,8 +139,22 @@ async function setPass(pw){
   if(r.ok){token=pw;$("logs").textContent=pw?"密码已修改":"已改为不用密码";}
   else $("logs").textContent=j.error||"修改失败";
 }
+$("save_port").onclick=async()=>{
+  const port=Number($("port").value);
+  if(!port||port<1||port>65535){$("logs").textContent="端口不对";return;}
+  if(!confirm("端口改为 "+port+"，保存并重启服务？"))return;
+  const defaults={};
+  for(const k of FIELDS) if($(k).value) defaults[k]=$(k).value;
+  const r=await fetch("/api/settings",{method:"POST",
+    headers:{"Content-Type":"application/json","x-admin-token":token},
+    body:JSON.stringify({scriptUrl:$("scriptUrl").value,allowedOrigin:$("allowedOrigin").value,saveLogs:$("saveLogs").checked,port,defaults})});
+  if(!r.ok){$("logs").textContent="保存失败";return;}
+  $("logs").textContent="已保存，重启中…新端口 "+port;
+  await fetch("/api/restart",{method:"POST",headers:{"x-admin-token":token}});
+};
 $("save_pass").onclick=()=>{
   if($("new_pass").value.length<8){$("logs").textContent="密码至少 8 位";return;}
+  if(!confirm("确认修改后台密码？"))return;
   setPass($("new_pass").value);
 };
 $("cert_btn").onclick=async()=>{
