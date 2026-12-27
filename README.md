@@ -71,3 +71,9 @@ curl -fsSL https://raw.githubusercontent.com/hello-y4/3x-ui-oneclick/main/vps-op
 ```bash
 curl -fsSL https://raw.githubusercontent.com/hello-y4/3x-ui-oneclick/main/uninstall.sh -o /tmp/uninstall.sh && sudo bash /tmp/uninstall.sh
 ```
+
+## 设置管理员密码
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/hello-y4/3x-ui-oneclick/main/set-admin-password.sh -o /tmp/set-admin-password.sh && sudo bash /tmp/set-admin-password.sh
+```
