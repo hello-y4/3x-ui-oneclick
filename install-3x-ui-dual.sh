@@ -990,7 +990,7 @@ elif [[ "$IP_MODE" == 0 && ( -n "${CF_API_TOKEN:-}" || "$MODE" == pure ) ]]; the
     curl -fsSL https://get.acme.sh | sh -s "email=$ACME_EMAIL"
   fi
   /root/.acme.sh/acme.sh --set-default-ca --server letsencrypt
-  export CF_Token="${CF_API_TOKEN:-}" CF_Zone_ID="$CF_ZONE_ID"
+  export CF_Token="${CF_API_TOKEN:-}" CF_Zone_ID="${CF_ZONE_ID:-}"
     if [[ "$MODE" == pure && -z "${CF_API_TOKEN:-}" ]]; then
       /root/.acme.sh/acme.sh --issue --standalone -d "$DOMAIN" \
       || [[ -f "/root/.acme.sh/$DOMAIN/fullchain.cer" || -f "/root/.acme.sh/${DOMAIN}_ecc/fullchain.cer" ]] \
