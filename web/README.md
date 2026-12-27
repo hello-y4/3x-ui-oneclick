@@ -23,7 +23,7 @@ curl -fsSL https://raw.githubusercontent.com/hello-y4/3x-ui-oneclick/main/web/in
 # 修改端口: PORT=端口 sudo -E bash /tmp/install-web.sh
 ```
 
-自动装 Node、拉仓库、装依赖、建 systemd 服务并启动。PORT 不填默认 8443。主页开放 SSH 部署；后台 `/admin` 首次设置密码（至少 8 位），密码哈希存、设置加密存，后台管密码/端口/脚本地址/Pages 放行域名。已有 `/etc/ssl/node` 域名证书时自动 HTTPS。
+自动装 Node、拉仓库、装依赖、建 systemd 服务并启动。修改端口 PORT=端口，不填默认 8787。主页开放 SSH 部署；后台 `/admin` 首次设置密码（至少 8 位），密码哈希存、设置加密存，后台管密码/端口/脚本地址/Pages 放行域名。已有 `/etc/ssl/node` 域名证书时自动 HTTPS。
 
 手动版：
 
