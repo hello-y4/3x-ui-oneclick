@@ -72,7 +72,7 @@ white-space:pre-wrap;border-radius:14px;border:1px solid var(--border);font-size
 <label style="display:flex;align-items:center;gap:2px;margin-top:14px;padding:10px 12px;background:var(--mint-50);border:1px solid var(--border);border-radius:10px;cursor:pointer;color:var(--ink)"><input type="checkbox" id="RECONFIGURE">已有安装，重新配置</label>
 </fieldset>
 <div style="display:flex;align-items:center;gap:14px">
-<button id="test" style="flex:1;background:var(--mint-100);color:var(--ink);box-shadow:none">测试 SSH 连接</button>
+<button id="test" style="flex:1;">测试 SSH 连接</button>
 <div id="ring" title="点击打开终端" style="position:relative;width:76px;height:76px;flex:none;cursor:pointer">
 <svg width="76" height="76" viewBox="0 0 76 76">
 <defs><linearGradient id="ringgrad" x1="0" y1="0" x2="1" y2="1">
@@ -89,16 +89,16 @@ transform="rotate(-90 38 38)" style="transition:stroke-dashoffset .6s ease"/></s
 <div style="width:min(860px,100%);background:#07231d;border:1px solid var(--border);border-radius:16px;overflow:hidden;box-shadow:0 24px 60px rgba(0,0,0,.4)">
 <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 14px;background:rgba(255,255,255,.06)">
 <span style="color:#cdeedd;font-weight:600">部署终端</span>
-<button id="term_close" style="width:auto;padding:6px 14px;font-size:14px;background:var(--mint-100);color:var(--ink);box-shadow:none">关闭</button></div>
+<button id="term_close" style="width:auto;padding:6px 14px;font-size:14px;">关闭</button></div>
 <div id="term_log" style="color:#cdeedd;padding:14px;height:min(60vh,520px);overflow:auto;white-space:pre-wrap;font-family:ui-monospace,monospace;font-size:13px">暂无部署日志</div>
 <div style="display:flex;flex-wrap:nowrap;gap:6px;padding:10px 14px 0;background:rgba(255,255,255,.06);overflow-x:auto">
-<button class="cmdchip" data-cmd="apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y" style="width:auto;flex:none;padding:6px 10px;font-size:13px;background:var(--mint-100);color:var(--ink);box-shadow:none">系统更新</button>
-<button class="cmdchip" data-cmd="reboot" style="width:auto;flex:none;padding:6px 10px;font-size:13px;background:var(--mint-100);color:var(--ink);box-shadow:none">系统重启</button>
-<button class="cmdchip" data-cmd="modprobe tcp_bbr 2>/dev/null; printf 'net.core.default_qdisc=fq\nnet.ipv4.tcp_congestion_control=bbr\n' > /etc/sysctl.d/99-bbr.conf && sysctl -p /etc/sysctl.d/99-bbr.conf && sysctl net.ipv4.tcp_congestion_control" style="width:auto;flex:none;padding:6px 10px;font-size:13px;background:var(--mint-100);color:var(--ink);box-shadow:none">安装BBR</button>
-<button class="cmdchip" data-cmd="timedatectl set-timezone Asia/Shanghai 2>/dev/null || ln -sf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime; timedatectl set-ntp true 2>/dev/null; date" style="width:auto;flex:none;padding:6px 10px;font-size:13px;background:var(--mint-100);color:var(--ink);box-shadow:none">同步上海时区</button>
-<button class="cmdchip" data-cmd="if swapon --show --noheadings | grep -q /swapfile; then swapoff /swapfile; sed -i '\|/swapfile|d' /etc/fstab; rm -f /swapfile; echo 已删除虚拟内存; else fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile && echo '/swapfile none swap sw 0 0' >> /etc/fstab && echo 已添加2G虚拟内存; fi; swapon --show" style="width:auto;flex:none;padding:6px 10px;font-size:13px;background:var(--mint-100);color:var(--ink);box-shadow:none">添加/删除虚拟内存</button>
-<button class="cmdchip" data-cmd="iptables -P INPUT ACCEPT; iptables -P FORWARD ACCEPT; iptables -F; ip6tables -P INPUT ACCEPT 2>/dev/null; ip6tables -F 2>/dev/null; command -v ufw >/dev/null && ufw allow 1:65535/tcp && ufw allow 1:65535/udp; echo 本机防火墙已开放全部端口（云安全组需另开）" style="width:auto;flex:none;padding:6px 10px;font-size:13px;background:var(--mint-100);color:var(--ink);box-shadow:none">开放所有端口</button>
-<button class="cmdchip" data-cmd="/usr/local/x-ui/x-ui setting -show 2>/dev/null || x-ui setting -show" style="width:auto;flex:none;padding:6px 10px;font-size:13px;background:var(--mint-100);color:var(--ink);box-shadow:none">管理员</button>
+<button class="cmdchip" data-cmd="apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y" style="width:auto;flex:none;padding:6px 10px;font-size:13px;">系统更新</button>
+<button class="cmdchip" data-cmd="reboot" style="width:auto;flex:none;padding:6px 10px;font-size:13px;">系统重启</button>
+<button class="cmdchip" data-cmd="modprobe tcp_bbr 2>/dev/null; printf 'net.core.default_qdisc=fq\nnet.ipv4.tcp_congestion_control=bbr\n' > /etc/sysctl.d/99-bbr.conf && sysctl -p /etc/sysctl.d/99-bbr.conf && sysctl net.ipv4.tcp_congestion_control" style="width:auto;flex:none;padding:6px 10px;font-size:13px;">安装BBR</button>
+<button class="cmdchip" data-cmd="timedatectl set-timezone Asia/Shanghai 2>/dev/null || ln -sf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime; timedatectl set-ntp true 2>/dev/null; date" style="width:auto;flex:none;padding:6px 10px;font-size:13px;">同步上海时区</button>
+<button class="cmdchip" data-cmd="if swapon --show --noheadings | grep -q /swapfile; then swapoff /swapfile; sed -i '\|/swapfile|d' /etc/fstab; rm -f /swapfile; echo 已删除虚拟内存; else fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile && echo '/swapfile none swap sw 0 0' >> /etc/fstab && echo 已添加2G虚拟内存; fi; swapon --show" style="width:auto;flex:none;padding:6px 10px;font-size:13px;">添加/删除虚拟内存</button>
+<button class="cmdchip" data-cmd="iptables -P INPUT ACCEPT; iptables -P FORWARD ACCEPT; iptables -F; ip6tables -P INPUT ACCEPT 2>/dev/null; ip6tables -F 2>/dev/null; command -v ufw >/dev/null && ufw allow 1:65535/tcp && ufw allow 1:65535/udp; echo 本机防火墙已开放全部端口（云安全组需另开）" style="width:auto;flex:none;padding:6px 10px;font-size:13px;">开放所有端口</button>
+<button class="cmdchip" data-cmd="/usr/local/x-ui/x-ui setting -show 2>/dev/null || x-ui setting -show" style="width:auto;flex:none;padding:6px 10px;font-size:13px;">管理员</button>
 </div>
 <div style="display:flex;gap:8px;padding:10px 14px;background:rgba(255,255,255,.06)">
 <input id="term_cmd" placeholder="输入命令，回车执行" style="flex:1;background:#0a2e26;color:#e2fff4;border-color:rgba(79,211,165,.4)">
