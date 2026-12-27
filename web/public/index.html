@@ -95,12 +95,12 @@ transform="rotate(-90 38 38)" style="transition:stroke-dashoffset .6s ease"/></s
 <button id="term_close" style="width:auto;padding:3px 10px;font-size:14px;">关闭</button></div>
 <div id="term_log" style="color:#cdeedd;padding:14px;height:min(60vh,520px);overflow:auto;white-space:pre-wrap;font-family:ui-monospace,monospace;font-size:13px">暂无部署日志</div>
 <div style="display:flex;flex-wrap:nowrap;gap:6px;padding:10px 14px 0;background:rgba(255,255,255,.06);overflow-x:auto">
-<button class="cmdchip" data-cmd="sudo apt update && sudo apt upgrade -y" style="width:auto;flex:none;padding:6px 10px;font-size:13px;">系统更新</button>
+<button class="cmdchip" data-cmd="sudo apt update && sudo apt upgrade -y && sudo apt install -y wget curl" style="width:auto;flex:none;padding:6px 10px;font-size:13px;">系统更新</button>
 <button class="cmdchip" data-cmd="reboot" style="width:auto;flex:none;padding:6px 10px;font-size:13px;">系统重启</button>
 <button class="cmdchip" data-cmd="echo net.core.default_qdisc=fq >> /etc/sysctl.conf && echo net.ipv4.tcp_congestion_control=bbr >> /etc/sysctl.conf && sysctl -p && lsmod | grep bbr" style="width:auto;flex:none;padding:6px 10px;font-size:13px;">安装BBR</button>
 <button class="cmdchip" data-cmd="timedatectl set-timezone Asia/Shanghai 2>/dev/null || ln -sf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime; timedatectl set-ntp true 2>/dev/null; date" style="width:auto;flex:none;padding:6px 10px;font-size:13px;">同步上海时区</button>
-<button class="cmdchip" data-cmd="command -v wget >/dev/null || apt-get install -y wget; wget https://raw.githubusercontent.com/zhucaidan/swap.sh/main/swap.sh && bash swap.sh" style="width:auto;flex:none;padding:6px 10px;font-size:13px;">添加/删除虚拟内存</button>
-<button class="cmdchip" data-cmd="command -v wget >/dev/null || apt-get install -y wget; wget -N --no-check-certificate https://raw.githubusercontent.com/ToyoDAdoubiBackup/doubi/master/ssh_port.sh && chmod +x ssh_port.sh && bash ssh_port.sh" style="width:auto;flex:none;padding:6px 10px;font-size:13px;">SSH端口修改</button>
+<button class="cmdchip" data-cmd="wget https://raw.githubusercontent.com/zhucaidan/swap.sh/main/swap.sh && bash swap.sh" style="width:auto;flex:none;padding:6px 10px;font-size:13px;">添加/删除虚拟内存</button>
+<button class="cmdchip" data-cmd="wget -N --no-check-certificate https://raw.githubusercontent.com/ToyoDAdoubiBackup/doubi/master/ssh_port.sh && chmod +x ssh_port.sh && bash ssh_port.sh" style="width:auto;flex:none;padding:6px 10px;font-size:13px;">SSH端口修改</button>
 <button class="cmdchip" data-cmd="iptables -P INPUT ACCEPT; iptables -P FORWARD ACCEPT; iptables -F; ip6tables -P INPUT ACCEPT 2>/dev/null; ip6tables -F 2>/dev/null; command -v ufw >/dev/null && ufw allow 1:65535/tcp && ufw allow 1:65535/udp; echo 本机防火墙已开放全部端口（云安全组需另开）" style="width:auto;flex:none;padding:6px 10px;font-size:13px;">开放所有端口</button>
 <button class="cmdchip" id="uninstall_chip" data-cmd="" style="width:auto;flex:none;padding:6px 10px;font-size:13px">一键卸载</button>
 </div>
