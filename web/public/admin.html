@@ -87,7 +87,7 @@ async function loadInfo(){
 async function enter(){ loadInfo();
   $("login").style.display="none";$("app").style.display="block";
   const st=await (await fetch("/api/settings",{headers:{"x-admin-token":token}})).json();
-  $("scriptUrl").value=st.scriptUrl||"";$("allowedOrigin").value=st.allowedOrigin||"";$("saveLogs").checked=!!st.saveLogs;$("port").value=st.port||"";
+  $("allowedOrigin").value=st.allowedOrigin||"";$("saveLogs").checked=!!st.saveLogs;$("port").value=st.port||"";
   for(const k of FIELDS) if(st.defaults&&st.defaults[k]) $(k).value=st.defaults[k];
 }
 async function tryLogin(pw){
@@ -124,7 +124,7 @@ $("save").onclick=async()=>{
   for(const k of FIELDS) if($(k).value) defaults[k]=$(k).value;
   const r=await fetch("/api/settings",{method:"POST",
     headers:{"Content-Type":"application/json","x-admin-token":token},
-    body:JSON.stringify({scriptUrl:$("scriptUrl").value,allowedOrigin:$("allowedOrigin").value,saveLogs:$("saveLogs").checked,port:$("port").value,defaults})});
+    body:JSON.stringify({allowedOrigin:$("allowedOrigin").value,saveLogs:$("saveLogs").checked,port:$("port").value,defaults})});
   $("logs").textContent=r.ok?"已保存":"保存失败";
 };
 async function setPass(pw){
