@@ -962,7 +962,7 @@ if [[ "$IP_MODE" == 1 ]]; then
     /root/.acme.sh/acme.sh --set-default-ca --server letsencrypt >/dev/null 2>&1 || true
     if /root/.acme.sh/acme.sh --issue --server letsencrypt \
          --certificate-profile shortlived --days 3 \
-         -d "$PUBLIC_IP" --standalone --keylength ec-256; then
+         -d "$PUBLIC_IP" --standalone --keylength ec-384; then
       /root/.acme.sh/acme.sh --install-cert -d "$PUBLIC_IP" --ecc \
         --key-file /etc/ssl/node/key.pem \
         --fullchain-file /etc/ssl/node/fullchain.pem \
