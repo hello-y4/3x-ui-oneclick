@@ -57,13 +57,24 @@ VPS 版暴露：Cloudflare Tunnel 加路由 你的域名 → `http://localhost:8
 
 `worker/` 用 edgeport（Workers 原生 SSH 库）在 Worker 里直接 SSH 部署，前端静态资源同 Worker 托管。
 
+方式一：连接 GitHub 部署（推荐）
+
+1. Cloudflare 后台 → Workers 和 Pages → 创建 → 连接 Git，选仓库 `hello-y4/3x-ui-oneclick`
+2. 根目录填 `web/worker`
+3. 构建命令填 `npm install`
+4. 部署命令填 `npx wrangler deploy`
+5. 保存并部署，完成后打开给的 `*.workers.dev` 地址
+6. 要密码登录：Worker 设置 → 变量 → 加 `ADMIN_PASSWORD`（不加免登录）
+
+方式二：本地命令部署
+
 ```bash
 cd web/worker
 npm install
 npx wrangler deploy
 ```
 
-Worker 版无后台，主页开放部署。Workers 免费版 CPU 时间有限，部署中途被限就改用 VPS 版。
+不能复制粘贴代码部署，要装 edgeport 依赖。Worker 版无后台管理，部署/测试 SSH/终端功能一样，不保存记录。Workers 免费版 CPU 时间有限，部署中途被限就改用 VPS 版。
 
 ## 四、CF Pages 前端 + VPS 后端（可选）
 
