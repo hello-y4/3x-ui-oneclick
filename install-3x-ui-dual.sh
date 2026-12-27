@@ -1120,7 +1120,7 @@ CERT_FILE=""; KEY_FILE=""
 if [[ "$MODE" == tunnel ]]; then
   PANEL_LISTEN="127.0.0.1"; SUB_LISTEN="127.0.0.1"
   PANEL_CERT=""; PANEL_KEY=""; SUB_CERT=""; SUB_KEY=""
-  SUB_URI="https://$SUB_HOST"
+  SUB_URI="https://$SUB_HOST/$SUB_PATH/"
 else
   PANEL_LISTEN="0.0.0.0"; SUB_LISTEN="0.0.0.0"
   PANEL_CERT="$CERT_FILE"; PANEL_KEY="$KEY_FILE"
@@ -1347,7 +1347,7 @@ jq --argjson panelPort "$PANEL_PORT" --argjson subPort "$SUB_PORT" \
   | .xrayApiPort = 62789 | .subEnable = true | .subListen = $subListen | .subPort = $subPort
   | .subPath = ("/" + $subPath + "/") | .subDomain = $subHost
   | .subCertFile = $subCert | .subKeyFile = $subKey
-  | .subURI = $subURI | .subJsonURI = "" | .subClashURI = ""
+  | .subURI = $subURI | .subJsonURI = "" | .subClashURI = ($subURI | sub("/"+$subPath+"/$"; "/"+$clashPath+"/"))
   | .subClashEnable = true | .subClashPath = ("/" + $clashPath + "/")
   | .subClashEnableRouting = true | .subClashRules = $clashRules
   | .subEncrypt = true | .remarkTemplate = "{{EMAIL}}-{{INBOUND}}"
