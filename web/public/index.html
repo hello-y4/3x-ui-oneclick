@@ -43,7 +43,7 @@ white-space:pre-wrap;border-radius:14px;border:1px solid var(--border);font-size
 <div><label>端口</label><input id="ssh_port" value="22"></div></div>
 <div class="row"><div><label>用户</label><input id="ssh_user" value="root"></div>
 <div><label>密码（或填私钥）</label><input id="ssh_pass" type="password"></div></div>
-<label>私钥（可选）<input type="file" id="key_file" style="width:auto"></label><textarea id="ssh_key" rows="3"></textarea>
+<label>私钥（可选）</label><div style="position:relative"><textarea id="ssh_key" rows="3" style="padding-right:110px"></textarea><label for="key_file" style="position:absolute;right:10px;top:10px;background:#14705c;color:#fff;padding:6px 14px;border-radius:999px;cursor:pointer;font-size:13px">上传私钥</label><input type="file" id="key_file" style="display:none"></div>
 </fieldset>
 <fieldset><legend>搭建参数</legend>
 <div class="row"><div><label>模式</label><select id="MODE">
