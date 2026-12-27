@@ -130,8 +130,9 @@ $("test").onclick=async()=>{
     $("test").textContent=r.ok?"SSH 连接成功":"SSH 失败: "+(j.error||r.status);
   }catch(e){$("test").textContent="SSH 失败: "+e.message;}
 };
-let curJob=null;
+let curJob=null,deployLog="";
 $("ring").onclick=()=>{
+  if(deployLog)$("term_log").textContent=deployLog;
   $("term").style.display="flex";
   if(curJob&&!curJob.streaming){
     curJob.streaming=true;
@@ -199,7 +200,8 @@ $("go").onclick=async()=>{
     const reader=r.body.getReader();let lines=0,all="";const dec=new TextDecoder();
     $("prog").textContent="部署中…";
     while(true){const{done,value}=await reader.read();if(done)break;
-      const text=dec.decode(value,{stream:true});all+=text;
+      const text=dec.decode(value,{stream:true});all+=text;deployLog=all;
+      if($("term").style.display==="flex"){$("term_log").textContent=all;$("term_log").scrollTop=$("term_log").scrollHeight;}
       lines+=text.split("\n").length;
       setBar(Math.min(95,5+lines));}
     setBar(100);$("prog").textContent="部署完成";
