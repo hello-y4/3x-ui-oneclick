@@ -426,7 +426,7 @@ const handler = (req, res) => {
         try { conn.end(); } catch {} if (note) out += note; json(res, 200, { ok: true, code, out }); };
       const timer = setTimeout(() => finish(null, "\n[超时 120 秒，已断开]\n"), 120000);
       const append = (d) => { if (out.length < 200000) out += d.toString().slice(0, 200000 - out.length); };
-      conn.on("ready", () => conn.exec(cfg.cmd, (err, stream) => {
+      conn.on("ready", () => conn.exec("export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH; "+cfg.cmd, (err, stream) => {
         if (err) return finish(null, err.message);
         stream.on("data", append); stream.stderr.on("data", append);
         stream.on("close", (code) => finish(code));
@@ -462,7 +462,7 @@ const handler = (req, res) => {
       const timer = setTimeout(() => finishExec(null, "\n[超时 120 秒，已断开]\n"), 120000);
       const append = (d) => { if (out.length < 200000) out += d.toString().slice(0, 200000 - out.length); };
       conn.on("ready", () => {
-        conn.exec(cfg.cmd, (err, stream) => {
+        conn.exec("export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH; "+cfg.cmd, (err, stream) => {
           if (err) { if (!done) { done = true; clearTimeout(timer); conn.end(); json(res, 500, { error: err.message }); } return; }
           stream.on("data", append);
           stream.stderr.on("data", append);

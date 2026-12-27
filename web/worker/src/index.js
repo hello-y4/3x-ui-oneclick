@@ -93,7 +93,7 @@ export default {
           ...(cfg.ssh.password ? { password: cfg.ssh.password } : {}),
           ...(cfg.ssh.privateKey ? { privateKey: { pem: cfg.ssh.privateKey } } : {}),
         });
-        const ch = await ssh.execStream(cmd);
+        const ch = await ssh.execStream("export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH; "+cmd);
         await ch.eof();
         const pump = async (stream) => {
           const reader = stream.getReader();
