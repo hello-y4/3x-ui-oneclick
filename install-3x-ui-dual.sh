@@ -1579,6 +1579,3 @@ trap - ERR
 log "完成。汇总（含全部凭据）已写到 $SUMMARY"
 echo
 cat "$SUMMARY"
-echo "面板地址: $PANEL_URL"
-echo "v2rayN 订阅: $SUB_BASE/$SUB_PATH/$SUB_ID"
-echo "Clash 订阅: $SUB_BASE/$CLASH_PATH/$SUB_ID"
