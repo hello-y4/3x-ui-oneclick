@@ -5,7 +5,7 @@ Debian/Ubuntu VPS 上一键搭建 3x-ui，两种模式二选一：
 1. **纯 3x-ui 版**：面板/订阅公网直连（有证书走 HTTPS）
 2. **3x-ui + Cloudflare Tunnel 版**：面板/订阅只听 127.0.0.1，经 Tunnel 暴露，面板加 Access，订阅不加
 
-两版相同：XHTTP+REALITY + Hysteria2（Salamander 混淆）节点、warp-masque/直连出口二选一（默认 warp-masque）、完整服务端路由、Clash 订阅分流、开放本机全部端口。
+两版相同：XHTTP+REALITY + Hysteria2（Salamander 混淆）节点、warp-masque/直连出口二选一（默认 warp-masque）、完整服务端路由、Clash 订阅分流。
 
 ## 一键部署（VPS 上执行）
 
@@ -23,7 +23,7 @@ sudo bash install-3x-ui-dual.sh --dry-run  # 只打印计划
 bash install-3x-ui-dual.sh --self-test     # 本地自检（需 jq）
 ```
 
-交互项：根域名、面板/订阅/节点子域名前缀（必填自定义）、端口（逐个回车随机分配或填自定义）、节点模式、REALITY 目标/SNI（默认 aws.amazon.com）、出口、路由、版本、Tunnel token、Cloudflare API token。
+交互项：根域名（回车用 IP）、面板/订阅/节点子域名前缀（自定义或回车随机，纯版不问）、端口（自定义或回车随机）、面板路径/账号/密码、订阅路径、节点模式、REALITY 目标/SNI（默认 aws.amazon.com）、出口、路由、版本、Cloudflare API token、Access 邮箱。
 
 汇总（含全部凭据）写到 `/root/3x-ui-dual-summary.txt`（权限 600）。
 
@@ -37,7 +37,7 @@ API token 给足权限后，Tunnel 路由和 Access 也自动建：
 | Account: Cloudflare Tunnel Edit | 建 Tunnel、写路由、取 token |
 | Account: Access: Apps and Policies Edit | 建 Access 应用与策略 UI（仅面板域名） |
 
-运行时填 Account ID 和 Access 允许的邮箱即可；不填则 Tunnel/Access 手动。
+运行时填 API token 和 Access 允许的邮箱即可，Zone/Account ID 自动查；不填则 Tunnel/Access 手动。
 
 ## 无人值守
 
