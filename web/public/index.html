@@ -200,7 +200,7 @@ $("go").onclick=async()=>{
     while(true){const{done,value}=await reader.read();if(done)break;
       lines+=new TextDecoder().decode(value).split("\n").length;
       setBar(Math.min(95,5+lines));}
-    setBar(100);$("prog").textContent="完成，详情看后台日志";
+    setBar(100);$("prog").textContent="完成，详情看终端";
     return;
   }
   const j=await r.json();
@@ -212,7 +212,7 @@ $("go").onclick=async()=>{
       setBar(st.status==="running"?Math.min(95,5+st.lines):100);
       if(st.status!=="running"){
         clearInterval(timer);
-        $("prog").textContent=st.status==="done"?"部署完成":"部署失败，详情看后台日志";
+        $("prog").textContent=st.status==="done"?"部署完成":"部署失败，详情看终端";
         if(st.result&&st.result.length){
           $("result").style.display="block";
           $("result").innerHTML=st.result.map(l=>"<div>"+l+"</div>").join("")+
