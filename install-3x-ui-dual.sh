@@ -1125,8 +1125,8 @@ else
   PANEL_LISTEN="0.0.0.0"; SUB_LISTEN="0.0.0.0"
   PANEL_CERT="$CERT_FILE"; PANEL_KEY="$KEY_FILE"
   SUB_CERT="$CERT_FILE"; SUB_KEY="$KEY_FILE"
-  if [[ -n "$CERT_FILE" ]]; then SUB_URI="https://$SUB_HOST:$SUB_PORT"
-  else SUB_URI="http://$SUB_HOST:$SUB_PORT"; fi
+  if [[ -n "$CERT_FILE" ]]; then SUB_URI="https://$SUB_HOST:$SUB_PORT/$SUB_PATH/"
+  else SUB_URI="http://$SUB_HOST:$SUB_PORT/$SUB_PATH/"; fi
 fi
 log "设置面板账号/端口/随机路径，监听 $PANEL_LISTEN:$PANEL_PORT"
 /usr/local/x-ui/x-ui setting -username "$PANEL_USER" -password "$PANEL_PASS" \
