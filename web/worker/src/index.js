@@ -17,6 +17,16 @@ const quote = (v) => "'" + String(v).replace(/'/g, "'\\''") + "'";
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
+    if (url.pathname === "/api/status") {
+      return Response.json({ auth: !!env.ADMIN_PASSWORD, worker: true });
+    }
+    if (url.pathname === "/api/login" && req.method === "POST") {
+      const ok = !env.ADMIN_PASSWORD || req.headers.get("x-admin-token") === env.ADMIN_PASSWORD;
+      return Response.json({ ok }, { status: ok ? 200 : 401 });
+    }
+    if (env.ADMIN_PASSWORD && req.headers.get("x-admin-token") !== env.ADMIN_PASSWORD) {
+      return Response.json({ error: "请先登录" }, { status: 401 });
+    }
     if (!["/api/deploy", "/api/test-ssh", "/api/exec"].includes(url.pathname) || req.method !== "POST") {
       return env.ASSETS.fetch(req);
     }
