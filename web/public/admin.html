@@ -81,8 +81,7 @@ const FIELDS=[];
 async function loadInfo(){
   try{
     const j=await (await fetch("/api/info",{headers:{"x-admin-token":token}})).json();
-    $("info").textContent="版本 "+(j.version||"未知")+
-      (j.cert?" · 证书到期 "+j.cert.validTo:" · 无证书")+
+    $("info").textContent=(j.cert?"证书到期 "+j.cert.validTo:"无证书")+
       (j.certState&&j.certState.status!=="idle"?" · 证书申请 "+j.certState.status:"");
   }catch{}
 }
