@@ -96,7 +96,7 @@ build_xhttp_payload() {
     remark: $remark, enable: true, listen: "", port: $nodePort, protocol: "vless",
     expiryTime: 0, total: 0, trafficReset: "never",
     settings: ({
-      clients: [{id: $uuid, flow: "", email: "user1-xhttp", limitIp: 0, totalGB: 0,
+      clients: [{id: $uuid, flow: "", email: "user1", limitIp: 0, totalGB: 0,
                  expiryTime: 0, enable: true, tgId: 0, subId: $subId,
                  comment: "", reset: 0}],
       decryption: $decryption, fallbacks: []
@@ -128,7 +128,7 @@ build_hy2_payload() {
     expiryTime: 0, total: 0, trafficReset: "never",
     settings: ({
       version: 2,
-      clients: [{auth: $auth, email: "user1-hy2", limitIp: 0, totalGB: 0,
+      clients: [{auth: $auth, email: "user1", limitIp: 0, totalGB: 0,
                  expiryTime: 0, enable: true, tgId: 0, subId: $subId,
                  comment: "", reset: 0}]
     } | tojson),
