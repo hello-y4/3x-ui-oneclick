@@ -674,9 +674,14 @@ if [[ "$IP_MODE" == 0 ]]; then
 fi
 if [[ -n "${CF_API_TOKEN:-}" ]]; then
   # Zone ID 与 Account ID 都从 zones 查询自动取，不交互询问
-  _zone_resp="$(curl -fsSL --max-time 15 \
-    -H "Authorization: Bearer $CF_API_TOKEN" \
-    "https://api.cloudflare.com/client/v4/zones?name=$DOMAIN" || true)"
+  _zone_name="$DOMAIN"; _zone_resp=""
+  while [[ "$_zone_name" == *.* ]]; do
+    _zone_resp="$(curl -fsSL --max-time 15 \
+      -H "Authorization: Bearer $CF_API_TOKEN" \
+      "https://api.cloudflare.com/client/v4/zones?name=$_zone_name" || true)"
+    grep -q '"id"' <<<"$_zone_resp" && break
+    _zone_name="${_zone_name#*.}"
+  done
   if [[ -z "${CF_ZONE_ID:-}" ]]; then
     CF_ZONE_ID="$(grep -o '"id"[[:space:]]*:[[:space:]]*"[a-f0-9]*"' <<<"$_zone_resp" \
       | head -1 | cut -d'"' -f4 || true)"
