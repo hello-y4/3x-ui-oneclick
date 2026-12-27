@@ -57,7 +57,7 @@ button.loading{animation:btnpulse .8s ease-in-out infinite;pointer-events:none}
 <label>允许对接的 Pages 域名（空=不对接，只同源）</label><input id="allowedOrigin" placeholder="https://xxx.pages.dev">
 </fieldset>
 <fieldset><legend>证书申请</legend><p id="info" style="margin:0 0 8px;color:var(--muted)">加载中…</p>
-<label>域名</label><input id="cert_domain" placeholder="example.com">
+<label>域名 <span id="cert_expiry"></span></label><input id="cert_domain" placeholder="example.com">
 <label>Cloudflare API token（空=80 端口验证，需域名指向本机）</label><input id="cert_token" type="password">
 <button id="cert_btn" style="margin-top:12px">申请证书</button>
 </fieldset>
@@ -81,7 +81,7 @@ const FIELDS=[];
 async function loadInfo(){
   try{
     const j=await (await fetch("/api/info",{headers:{"x-admin-token":token}})).json();
-    $("info").textContent=(j.cert?"证书到期 "+new Date(j.cert.validTo).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",hour12:false}):"无证书")+
+    $("cert_expiry").textContent=j.cert?"（证书到期 "+new Date(j.cert.validTo).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",hour12:false})+"）":"（无证书）";$("info").textContent=
       (j.certState&&j.certState.status!=="idle"?" · 证书申请 "+j.certState.status:"");
   }catch{}
 }
