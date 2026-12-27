@@ -356,7 +356,7 @@ const handler = (req, res) => {
   if (req.method === "GET" && m) {
     const job = jobs.get(m[1]);
     if (!job) return json(res, 404, { error: "任务不存在或已过期" });
-    if (!authed(req)) return json(res, 401, { error: "日志在后台看" });
+    if (!authed(req) && url.searchParams.get("t") !== job.token) return json(res, 401, { error: "日志在后台看" });
     res.writeHead(200, {
       "Content-Type": "text/event-stream",
       "Cache-Control": "no-cache",

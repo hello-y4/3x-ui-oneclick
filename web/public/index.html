@@ -70,7 +70,7 @@ white-space:pre-wrap;border-radius:14px;border:1px solid var(--border);font-size
 </fieldset>
 <div style="display:flex;align-items:center;gap:14px">
 <button id="test" style="flex:1;background:var(--mint-100);color:var(--ink);box-shadow:none">测试 SSH 连接</button>
-<div id="ring" style="position:relative;width:76px;height:76px;flex:none">
+<div id="ring" title="点击打开终端" style="position:relative;width:76px;height:76px;flex:none;cursor:pointer">
 <svg width="76" height="76" viewBox="0 0 76 76">
 <defs><linearGradient id="ringgrad" x1="0" y1="0" x2="1" y2="1">
 <stop offset="0" stop-color="#8fd8bd"/><stop offset="1" stop-color="#14705c"/>
@@ -82,6 +82,13 @@ transform="rotate(-90 38 38)" style="transition:stroke-dashoffset .6s ease"/></s
 <span id="pct" style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-weight:700;color:var(--mint-500)">0%</span></div>
 <button id="go" style="flex:1">开始部署</button>
 </div>
+<div id="term" style="display:none;position:fixed;inset:0;background:rgba(7,35,29,.55);z-index:50;align-items:center;justify-content:center;padding:18px">
+<div style="width:min(860px,100%);background:#07231d;border:1px solid var(--border);border-radius:16px;overflow:hidden;box-shadow:0 24px 60px rgba(0,0,0,.4)">
+<div style="display:flex;justify-content:space-between;align-items:center;padding:10px 14px;background:rgba(255,255,255,.06)">
+<span style="color:#cdeedd;font-weight:600">部署终端</span>
+<button id="term_close" style="width:auto;padding:6px 14px;font-size:14px;background:var(--mint-100);color:var(--ink);box-shadow:none">关闭</button></div>
+<div id="term_log" style="color:#cdeedd;padding:14px;height:min(60vh,520px);overflow:auto;white-space:pre-wrap;font-family:ui-monospace,monospace;font-size:13px">暂无部署日志</div>
+</div></div>
 <p id="prog" style="text-align:center;color:var(--muted);margin:10px 0 0;min-height:1.4em"></p>
 <script>
 const $=id=>document.getElementById(id);
@@ -106,6 +113,25 @@ $("test").onclick=async()=>{
     $("test").textContent=r.ok?"SSH 连接成功":"SSH 失败: "+(j.error||r.status);
   }catch(e){$("test").textContent="SSH 失败: "+e.message;}
 };
+let curJob=null;
+$("ring").onclick=()=>{
+  $("term").style.display="flex";
+  if(curJob&&!curJob.streaming){
+    curJob.streaming=true;
+    fetch(base+"/api/jobs/"+curJob.id+"/log?t="+curJob.token).then(async resp=>{
+      const reader=resp.body.getReader(),dec=new TextDecoder();let buf="";
+      $("term_log").textContent="";
+      while(true){const{done,value}=await reader.read();if(done)break;
+        buf+=dec.decode(value,{stream:true});
+        const parts=buf.split("\n\n");buf=parts.pop();
+        for(const part of parts) if(part.startsWith("data: ")){
+          $("term_log").textContent+=JSON.parse(part.slice(6));
+          $("term_log").scrollTop=$("term_log").scrollHeight;}}
+    }).catch(()=>{});
+  }
+};
+$("term_close").onclick=()=>$("term").style.display="none";
+$("term").onclick=e=>{if(e.target===$("term"))$("term").style.display="none";};
 function setBar(p){$("ringbar").style.strokeDashoffset=207.3*(1-p/100);
 $("pct").textContent=p+"%";
 $("ring").className=(p>0&&p<100)?"running":"";}
@@ -135,7 +161,7 @@ $("go").onclick=async()=>{
   }
   const j=await r.json();
   if(!r.ok){$("prog").textContent="错误: "+(j.error||r.status);setBar(0);return;}
-  $("prog").textContent="部署中…";
+  $("prog").textContent="部署中…";curJob={id:j.jobId,token:j.jobToken};
   const timer=setInterval(async()=>{
     try{
       const st=await (await fetch(base+"/api/jobs/"+j.jobId+"/status?t="+j.jobToken)).json();
