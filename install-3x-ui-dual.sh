@@ -931,7 +931,7 @@ if [[ "$MODE" == tunnel && -n "${CF_API_TOKEN:-}" && -n "${CF_ACCOUNT_ID:-}" ]];
     _app_id="$(jq -r --arg d "$PANEL_HOST" \
           '[.result[]? | select(.domain == $d)][0].id // empty' <<<"$_resp" 2>/dev/null || true)"
     if [[ -n "$_policy_id" && -z "$_app_id" ]]; then
-      jq -n --arg name "3x-ui $DOMAIN" --arg domain "$PANEL_HOST" --arg pid "$_policy_id" \
+      jq -n --arg name "$TUNNEL_NAME" --arg domain "$PANEL_HOST" --arg pid "$_policy_id" \
         '{name:$name, domain:$domain, type:"self_hosted",
           session_duration:"24h", policies:[{id:$pid}]}' >"$TMPDIR_WORK/app.json"
       _resp="$(cf_api POST "/accounts/$CF_ACCOUNT_ID/access/apps" \
