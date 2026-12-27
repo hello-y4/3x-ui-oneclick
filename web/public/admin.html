@@ -147,7 +147,16 @@ $("cert_btn").onclick=async()=>{
     headers:{"Content-Type":"application/json","x-admin-token":token},
     body:JSON.stringify({domain:$("cert_domain").value,cfToken:$("cert_token").value})});
   const j=await r.json().catch(()=>({}));
-  toast(j.log||j.error||"已提交");setTimeout(loadInfo,65000);
+  toast(j.log||j.error||"已提交");
+  $("logs").textContent="证书申请中…";
+  const timer=setInterval(async()=>{
+    const info=await (await fetch("/api/info",{headers:{"x-admin-token":token}})).json().catch(()=>({}));
+    if(info.certState&&info.certState.status!=="running"){
+      clearInterval(timer);loadInfo();
+      $("logs").textContent="证书申请 "+info.certState.status+"\n"+(info.certState.log||"");
+      toast(info.certState.status==="done"?"证书申请成功":"证书申请失败");
+    }
+  },5000);
   $("msg").textContent=j.log||j.error||"";
 };
 $("load_logs").onclick=async()=>{
