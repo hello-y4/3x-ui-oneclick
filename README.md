@@ -65,3 +65,9 @@ curl -fsSL https://raw.githubusercontent.com/hello-y4/3x-ui-oneclick/main/vps-op
 ## Web UI 版
 
 网页填 SSH 直接部署，VPS（Docker / Node）或 Cloudflare Worker 三种部署，见 [web/README.md](web/README.md)。
+
+## 卸载
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/hello-y4/3x-ui-oneclick/main/uninstall.sh -o /tmp/uninstall.sh && sudo bash /tmp/uninstall.sh
+```
