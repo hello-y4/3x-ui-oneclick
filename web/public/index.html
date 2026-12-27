@@ -201,7 +201,7 @@ $("go").onclick=async()=>{
   if($("panel_sub").value)env.PANEL_SUB=$("panel_sub").value.trim();
   if($("sub_sub").value)env.SUB_SUB=$("sub_sub").value.trim();
   if($("node_sub").value)env.NODE_SUB=$("node_sub").value.trim();
-  if($("RECONFIGURE").checked)env.RECONFIGURE="1";
+  env.RECONFIGURE="1";
   setBar(5);$("prog").textContent="提交中…";
   const r=await fetch(base+"/api/deploy",{method:"POST",
     headers:{"Content-Type":"application/json"},
