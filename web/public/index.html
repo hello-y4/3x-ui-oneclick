@@ -77,7 +77,7 @@ white-space:pre-wrap;border-radius:14px;border:1px solid var(--border);font-size
 <div style="display:flex;align-items:center;gap:14px">
 <button id="test" style="flex:1;">测试 SSH 连接</button>
 <div id="ring" title="点击打开终端" style="position:relative;width:76px;height:76px;flex:none;cursor:pointer">
-<svg width="76" height="76" viewBox="0 0 76 76">
+<svg width="56" height="56" viewBox="0 0 76 76">
 <defs><linearGradient id="ringgrad" x1="0" y1="0" x2="1" y2="1">
 <stop offset="0" stop-color="#8fd8bd"/><stop offset="1" stop-color="#14705c"/>
 </linearGradient></defs>
@@ -85,7 +85,7 @@ white-space:pre-wrap;border-radius:14px;border:1px solid var(--border);font-size
 <circle id="ringbar" cx="38" cy="38" r="33" fill="none" stroke="url(#ringgrad)"
 stroke-width="8" stroke-linecap="round" stroke-dasharray="207.3" stroke-dashoffset="207.3"
 transform="rotate(-90 38 38)" style="transition:stroke-dashoffset .6s ease"/></svg>
-<span id="pct" style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-weight:700;color:var(--mint-500)">0</span></div>
+<span id="pct" style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-weight:700;color:var(--mint-500)">终端</span></div>
 <button id="go" style="flex:1">开始部署</button>
 </div>
 <div id="term" style="display:none;position:fixed;inset:0;background:rgba(7,35,29,.55);z-index:50;align-items:center;justify-content:center;padding:18px">
@@ -190,7 +190,7 @@ document.querySelectorAll(".cmdchip").forEach(b=>b.onclick=()=>{
 $("term_cmd").onkeydown=e=>{if(e.key==="Enter")termExec();};
 $("term").onclick=e=>{if(e.target===$("term"))$("term").style.display="none";};
 function setBar(p){$("ringbar").style.strokeDashoffset=207.3*(1-p/100);
-$("pct").textContent=p;
+$("pct").textContent=p===0?"终端":p;
 $("ring").className=(p>0&&p<100)?"running":"";}
 $("go").onclick=async()=>{
   remember();
