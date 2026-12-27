@@ -860,10 +860,10 @@ if [[ -n "${CF_API_TOKEN:-}" ]]; then
       '{type:"A",name:$name,content:$ip,ttl:1,proxied:false}' >"$TMPDIR_WORK/dns.json"
     if [[ -n "$existing_id" ]]; then
       cf_api PUT "/zones/$CF_ZONE_ID/dns_records/$existing_id" "$TMPDIR_WORK/dns.json" \
-        | jq -e '.success' >/dev/null
+        | jq -e '.success' >/dev/null || warn "A 记录更新失败 $_h（可能与现有 CNAME 冲突），继续"
     else
       cf_api POST "/zones/$CF_ZONE_ID/dns_records" "$TMPDIR_WORK/dns.json" \
-        | jq -e '.success' >/dev/null
+        | jq -e '.success' >/dev/null || warn "A 记录创建失败 $_h（可能与现有 CNAME 冲突），继续"
     fi
   done
 fi
