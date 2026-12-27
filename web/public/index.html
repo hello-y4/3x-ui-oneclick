@@ -26,7 +26,10 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--mint-500);vertica
 button{width:100%;padding:13px;font-size:17px;font-weight:600;cursor:pointer;border:0;
 border-radius:12px;color:#fff;background:linear-gradient(135deg,var(--mint-500),#14705c);
 box-shadow:0 8px 20px var(--shadow)}
-button:active{transform:translateY(1px)}
+button{transition:transform .12s,filter .12s}
+button:active{transform:scale(.96);filter:brightness(1.1)}
+@keyframes btnpulse{0%,100%{opacity:1}50%{opacity:.55}}
+button.loading{animation:btnpulse .8s ease-in-out infinite;pointer-events:none}
 @keyframes ringpulse{0%,100%{filter:drop-shadow(0 0 2px rgba(61,187,143,.4))}
 50%{filter:drop-shadow(0 0 10px rgba(61,187,143,.9))}}
 #ring.running svg{animation:ringpulse 1.2s ease-in-out infinite}
@@ -190,4 +193,12 @@ $("go").onclick=async()=>{
     }catch{clearInterval(timer);}
   },2000);
 };
+</script><div id="toast" style="display:none;position:fixed;left:50%;bottom:28px;transform:translateX(-50%);background:#14705c;color:#fff;padding:12px 22px;border-radius:999px;box-shadow:0 12px 32px rgba(0,0,0,.3);z-index:99;font-weight:600"></div>
+<script>
+function toast(t){const el=document.getElementById("toast");el.textContent=t;el.style.display="block";
+clearTimeout(el._t);el._t=setTimeout(()=>el.style.display="none",3000);}
+document.addEventListener("click",e=>{
+  const b=e.target.closest("button");if(!b)return;
+  b.classList.add("loading");setTimeout(()=>b.classList.remove("loading"),1200);
+});
 </script></body></html>

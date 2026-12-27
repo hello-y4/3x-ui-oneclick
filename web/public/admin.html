@@ -27,6 +27,10 @@ button.ghost{background:var(--mint-100);color:var(--ink);margin-top:10px}
 #msg{min-height:1.4em;color:var(--mint-500)}
 #login{max-width:380px;margin:12vh auto}
 #app{display:none}
+button{transition:transform .12s,filter .12s}
+button:active{transform:scale(.96);filter:brightness(1.1)}
+@keyframes btnpulse{0%,100%{opacity:1}50%{opacity:.55}}
+button.loading{animation:btnpulse .8s ease-in-out infinite;pointer-events:none}
 </style></head><body>
 <div id="login">
 <header style="text-align:center"><h1 style="margin:0;font-size:28px">后台管理</h1>
@@ -104,7 +108,7 @@ $("save").onclick=async()=>{
   const r=await fetch("/api/settings",{method:"POST",
     headers:{"Content-Type":"application/json","x-admin-token":token},
     body:JSON.stringify({scriptUrl:$("scriptUrl").value,allowedOrigin:$("allowedOrigin").value,saveLogs:$("saveLogs").checked,port:$("port").value,defaults})});
-  $("msg").textContent=r.ok?"已保存":"保存失败";
+  $("msg").textContent=r.ok?"已保存":"保存失败";toast($("msg").textContent);
 };
 async function setPass(pw){
   const r=await fetch("/api/password",{method:"POST",
@@ -135,13 +139,21 @@ $("copy_logs").onclick=async()=>{
   $("msg").textContent="日志已复制";
 };
 $("restart").onclick=async()=>{
-  $("msg").textContent="重启中，几秒后刷新";
+  $("msg").textContent="重启中，几秒后刷新";toast("重启中，几秒后刷新");
   try{await fetch("/api/restart",{method:"POST",headers:{"x-admin-token":token}});}catch{}
 };
 $("update").onclick=async()=>{
-  $("msg").textContent="更新中…";
+  $("msg").textContent="更新中…";toast("更新中…");
   const r=await fetch("/api/update",{method:"POST",headers:{"x-admin-token":token}});
   const j=await r.json().catch(()=>({}));
   $("msg").textContent=j.ok?"更新中，约半分钟后刷新页面":("更新失败: "+(j.log||j.error||r.status));
 };
+</script><div id="toast" style="display:none;position:fixed;left:50%;bottom:28px;transform:translateX(-50%);background:#14705c;color:#fff;padding:12px 22px;border-radius:999px;box-shadow:0 12px 32px rgba(0,0,0,.3);z-index:99;font-weight:600"></div>
+<script>
+function toast(t){const el=document.getElementById("toast");el.textContent=t;el.style.display="block";
+clearTimeout(el._t);el._t=setTimeout(()=>el.style.display="none",3000);}
+document.addEventListener("click",e=>{
+  const b=e.target.closest("button");if(!b)return;
+  b.classList.add("loading");setTimeout(()=>b.classList.remove("loading"),1200);
+});
 </script></body></html>
