@@ -14,7 +14,13 @@ read -r -p "选择 [0-4]: " choice
 uninstall_xui() {
   systemctl disable --now x-ui 2>/dev/null || true
   rm -rf /usr/local/x-ui /etc/x-ui /usr/bin/x-ui /etc/systemd/system/x-ui.service
-  rm -rf /etc/ssl/node /root/3x-ui-dual-summary.txt
+  # Web UI 的 HTTPS 证书也在 /etc/ssl/node，Web UI 还在时保留证书
+  if [ -f /etc/systemd/system/3x-ui-web.service ]; then
+    echo "保留 /etc/ssl/node（Web UI HTTPS 证书）"
+  else
+    rm -rf /etc/ssl/node
+  fi
+  rm -f /root/3x-ui-dual-summary.txt
   echo "3x-ui 已卸载"
 }
 uninstall_cloudflared() {

@@ -185,8 +185,8 @@ document.querySelectorAll(".cmdchip").forEach(b=>b.onclick=()=>{
   }
   if(b.id==="uninstall_chip"){
     $("term_log").innerHTML="选择卸载：<br>"+
-      [1,2,3,4].map(n=>'<button class="cmdchip" data-uninstall="'+n+'" style="width:auto;padding:6px 12px;margin:6px 6px 0 0">'+
-        ({1:"1 卸载 3x-ui",2:"2 卸载 cloudflared",3:"3 卸载 Web UI",4:"4 全选"})[n]+"</button>").join("");
+      [1,2].map(n=>'<button class="cmdchip" data-uninstall="'+n+'" style="width:auto;padding:6px 12px;margin:6px 6px 0 0">'+
+        ({1:"1 卸载 3x-ui",2:"2 卸载 cloudflared"})[n]+"</button>").join("");
     document.querySelectorAll("[data-uninstall]").forEach(x=>x.onclick=()=>{
       $("term_cmd").value="curl -fsSL https://raw.githubusercontent.com/hello-y4/3x-ui-oneclick/main/uninstall.sh -o /tmp/uninstall.sh && echo "+x.dataset.uninstall+" | bash /tmp/uninstall.sh";
       termExec();});
