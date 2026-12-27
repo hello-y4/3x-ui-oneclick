@@ -91,13 +91,15 @@ transform="rotate(-90 38 38)" style="transition:stroke-dashoffset .6s ease"/></s
 <span style="color:#cdeedd;font-weight:600">部署终端</span>
 <button id="term_close" style="width:auto;padding:6px 14px;font-size:14px;background:var(--mint-100);color:var(--ink);box-shadow:none">关闭</button></div>
 <div id="term_log" style="color:#cdeedd;padding:14px;height:min(60vh,520px);overflow:auto;white-space:pre-wrap;font-family:ui-monospace,monospace;font-size:13px">暂无部署日志</div>
-<div style="display:flex;flex-wrap:wrap;gap:8px;padding:10px 14px 0;background:rgba(255,255,255,.06)">
-<button class="cmdchip" data-cmd="systemctl status x-ui --no-pager" style="width:auto;padding:6px 12px;font-size:13px;background:var(--mint-100);color:var(--ink);box-shadow:none">x-ui 状态</button>
-<button class="cmdchip" data-cmd="systemctl restart x-ui" style="width:auto;padding:6px 12px;font-size:13px;background:var(--mint-100);color:var(--ink);box-shadow:none">重启 x-ui</button>
-<button class="cmdchip" data-cmd="ss -tulnp | head -30" style="width:auto;padding:6px 12px;font-size:13px;background:var(--mint-100);color:var(--ink);box-shadow:none">端口监听</button>
-<button class="cmdchip" data-cmd="df -h; free -h" style="width:auto;padding:6px 12px;font-size:13px;background:var(--mint-100);color:var(--ink);box-shadow:none">磁盘/内存</button>
-<button class="cmdchip" data-cmd="cat /root/3x-ui-dual-summary.txt" style="width:auto;padding:6px 12px;font-size:13px;background:var(--mint-100);color:var(--ink);box-shadow:none">搭建汇总</button>
-<button class="cmdchip" data-cmd="journalctl -u x-ui -n 50 --no-pager" style="width:auto;padding:6px 12px;font-size:13px;background:var(--mint-100);color:var(--ink);box-shadow:none">x-ui 日志</button>
+<div style="display:flex;flex-wrap:nowrap;gap:6px;padding:10px 14px 0;background:rgba(255,255,255,.06);overflow-x:auto">
+<button class="cmdchip" data-cmd="systemctl status x-ui --no-pager" style="width:auto;flex:none;padding:6px 10px;font-size:13px;background:var(--mint-100);color:var(--ink);box-shadow:none">x-ui 状态</button>
+<button class="cmdchip" data-cmd="systemctl restart x-ui" style="width:auto;flex:none;padding:6px 10px;font-size:13px;background:var(--mint-100);color:var(--ink);box-shadow:none">重启 x-ui</button>
+<button class="cmdchip" data-cmd="ss -tulnp | head -30" style="width:auto;flex:none;padding:6px 10px;font-size:13px;background:var(--mint-100);color:var(--ink);box-shadow:none">端口监听</button>
+<button class="cmdchip" data-cmd="apt-get update && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y" style="width:auto;flex:none;padding:6px 10px;font-size:13px;background:var(--mint-100);color:var(--ink);box-shadow:none">更新</button>
+<button class="cmdchip" data-cmd="modprobe tcp_bbr 2>/dev/null; printf 'net.core.default_qdisc=fq\nnet.ipv4.tcp_congestion_control=bbr\n' > /etc/sysctl.d/99-bbr.conf && sysctl -p /etc/sysctl.d/99-bbr.conf && sysctl net.ipv4.tcp_congestion_control" style="width:auto;flex:none;padding:6px 10px;font-size:13px;background:var(--mint-100);color:var(--ink);box-shadow:none">BBR</button>
+<button class="cmdchip" data-cmd="timedatectl set-timezone Asia/Shanghai 2>/dev/null || ln -sf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime; date" style="width:auto;flex:none;padding:6px 10px;font-size:13px;background:var(--mint-100);color:var(--ink);box-shadow:none">上海时区</button>
+<button class="cmdchip" data-cmd="swapon --show | grep -q . && swapon --show || (fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile && echo '/swapfile none swap sw 0 0' >> /etc/fstab && swapon --show)" style="width:auto;flex:none;padding:6px 10px;font-size:13px;background:var(--mint-100);color:var(--ink);box-shadow:none">虚拟内存</button>
+<button class="cmdchip" data-cmd="/usr/local/x-ui/x-ui setting -show 2>/dev/null || x-ui setting -show" style="width:auto;flex:none;padding:6px 10px;font-size:13px;background:var(--mint-100);color:var(--ink);box-shadow:none">管理员</button>
 </div>
 <div style="display:flex;gap:8px;padding:10px 14px;background:rgba(255,255,255,.06)">
 <input id="term_cmd" placeholder="输入命令，回车执行" style="flex:1;background:#0a2e26;color:#e2fff4;border-color:rgba(79,211,165,.4)">
