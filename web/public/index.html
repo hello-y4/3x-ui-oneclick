@@ -115,7 +115,7 @@ let base=(new URLSearchParams(location.search).get("api")||"").replace(/\/$/,"")
 fetch(base+"/api/public-config").then(r=>r.json()).then(j=>{
   if(!base&&j.apiBase) base=j.apiBase;
 }).catch(()=>{});
-const REMEMBER=["ssh_host","ssh_port","ssh_user","MODE","DOMAIN","PANEL_PORT","SUB_PORT","NODE_PORT","NODE_MODE","BASE_PATH","SUB_PATH","PANEL_USER","WARP_MODE","ROUTING_MODE","XUI_SOURCE","REALITY_DEST","subs","ACCESS_EMAIL"];
+const REMEMBER=["ssh_host","ssh_port","ssh_user","MODE","DOMAIN","PANEL_PORT","SUB_PORT","NODE_PORT","NODE_MODE","BASE_PATH","SUB_PATH","PANEL_USER","WARP_MODE","ROUTING_MODE","XUI_SOURCE","REALITY_DEST","panel_sub","sub_sub","node_sub","ACCESS_EMAIL"];
 try{const saved=JSON.parse(localStorage.params||"{}");
   for(const k of REMEMBER) if(saved[k]&&$(k)) $(k).value=saved[k];}catch{}
 function remember(){const o={};for(const k of REMEMBER) o[k]=$(k).value;
@@ -198,8 +198,9 @@ $("go").onclick=async()=>{
   for(const k of ["MODE","DOMAIN","PANEL_PORT","SUB_PORT","NODE_PORT","NODE_MODE","BASE_PATH","SUB_PATH","PANEL_USER","PANEL_PASS","WARP_MODE","ROUTING_MODE","XUI_SOURCE","REALITY_DEST","CF_API_TOKEN","ACCESS_EMAIL"]){
     if($(k).value) env[k]=$(k).value;
   }
-  const subs=$("subs").value.split(",").map(s=>s.trim());
-  if(subs[0])env.PANEL_SUB=subs[0]; if(subs[1])env.SUB_SUB=subs[1]; if(subs[2])env.NODE_SUB=subs[2];
+  if($("panel_sub").value)env.PANEL_SUB=$("panel_sub").value.trim();
+  if($("sub_sub").value)env.SUB_SUB=$("sub_sub").value.trim();
+  if($("node_sub").value)env.NODE_SUB=$("node_sub").value.trim();
   if($("RECONFIGURE").checked)env.RECONFIGURE="1";
   setBar(5);$("prog").textContent="提交中…";
   const r=await fetch(base+"/api/deploy",{method:"POST",
