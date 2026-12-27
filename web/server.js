@@ -283,11 +283,11 @@ const handler = (req, res) => {
   }
 
   if (req.method === "POST" && url.pathname === "/api/update") {
+    json(res, 200, { ok: true, log: "更新中，完成后自动重启" });
     const { exec } = require("child_process");
     exec("git -C " + path.join(__dirname, "..") + " pull && npm install --omit=dev",
-      { cwd: __dirname, timeout: 120000 }, (err, stdout, stderr) => {
-        json(res, err ? 500 : 200, { ok: !err, log: (stdout + stderr).slice(-2000) });
-        if (!err) setTimeout(() => process.exit(0), 500);
+      { cwd: __dirname, timeout: 180000 }, () => {
+        setTimeout(() => process.exit(0), 300);  // systemd 拉起新版
       });
     return;
   }

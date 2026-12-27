@@ -136,6 +136,6 @@ $("update").onclick=async()=>{
   $("msg").textContent="更新中…";
   const r=await fetch("/api/update",{method:"POST",headers:{"x-admin-token":token}});
   const j=await r.json().catch(()=>({}));
-  $("msg").textContent=j.ok?"更新完成，重启中":("更新失败: "+(j.log||""));
+  $("msg").textContent=j.ok?"更新中，约半分钟后刷新页面":("更新失败: "+(j.log||""));
 };
 </script></body></html>
