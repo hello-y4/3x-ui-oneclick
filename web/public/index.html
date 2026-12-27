@@ -116,10 +116,10 @@ fetch(base+"/api/public-config").then(r=>r.json()).then(j=>{
   if(!base&&j.apiBase) base=j.apiBase;
 }).catch(()=>{});
 const REMEMBER=["ssh_host","ssh_port","ssh_user","MODE","DOMAIN","PANEL_PORT","SUB_PORT","NODE_PORT","NODE_MODE","BASE_PATH","SUB_PATH","PANEL_USER","WARP_MODE","ROUTING_MODE","XUI_SOURCE","REALITY_DEST","panel_sub","sub_sub","node_sub","ACCESS_EMAIL"];
-try{const saved=JSON.parse(localStorage.params||"{}");
+try{const saved=JSON.parse(sessionStorage.params||"{}");
   for(const k of REMEMBER) if(saved[k]&&$(k)) $(k).value=saved[k];}catch{}
 function remember(){const o={};for(const k of REMEMBER) o[k]=$(k).value;
-  localStorage.params=JSON.stringify(o);}
+  sessionStorage.params=JSON.stringify(o);}
 $("test").onclick=async()=>{
   remember();
   $("test").textContent="测试中…";
