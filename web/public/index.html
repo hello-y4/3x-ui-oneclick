@@ -257,7 +257,7 @@ fetch("/api/status").then(async r=>{
   if(!r.ok){document.getElementById("admin_link").style.display="none";return;}
   const st=await r.json().catch(()=>({}));
   if(st.worker)document.getElementById("admin_link").style.display="none";
-  if(st.auth&&!sessionStorage.admin_pw){
+  if(st.worker&&st.auth&&!sessionStorage.admin_pw){
     const pw=prompt("请输入登录密码");
     if(pw){
       const lr=await fetch("/api/login",{method:"POST",headers:{"x-admin-token":pw}});
