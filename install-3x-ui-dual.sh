@@ -980,7 +980,7 @@ if [[ "$IP_MODE" == 1 ]]; then
   fi
   chmod 600 /etc/ssl/node/key.pem
   chmod 644 /etc/ssl/node/fullchain.pem
-elif [[ -n "${CF_API_TOKEN:-}" ]]; then
+elif [[ "$IP_MODE" == 0 && ( -n "${CF_API_TOKEN:-}" || "$MODE" == pure ) ]]; then
   if [[ "$MODE" == pure ]]; then
     log "签发证书 $DOMAIN（DNS 验证）"
   else
