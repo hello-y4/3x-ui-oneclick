@@ -126,18 +126,18 @@ $("save").onclick=async()=>{
   const r=await fetch("/api/settings",{method:"POST",
     headers:{"Content-Type":"application/json","x-admin-token":token},
     body:JSON.stringify({scriptUrl:$("scriptUrl").value,allowedOrigin:$("allowedOrigin").value,saveLogs:$("saveLogs").checked,port:$("port").value,defaults})});
-  $("msg").textContent=r.ok?"已保存":"保存失败";toast($("msg").textContent);
+  $("logs").textContent=r.ok?"已保存":"保存失败";
 };
 async function setPass(pw){
   const r=await fetch("/api/password",{method:"POST",
     headers:{"Content-Type":"application/json","x-admin-token":token},
     body:JSON.stringify({password:pw})});
   const j=await r.json().catch(()=>({}));
-  if(r.ok){token=pw;$("msg").textContent=pw?"密码已修改":"已改为不用密码";}
-  else $("msg").textContent=j.error||"修改失败";
+  if(r.ok){token=pw;$("logs").textContent=pw?"密码已修改":"已改为不用密码";}
+  else $("logs").textContent=j.error||"修改失败";
 }
 $("save_pass").onclick=()=>{
-  if($("new_pass").value.length<8){$("msg").textContent="密码至少 8 位";return;}
+  if($("new_pass").value.length<8){$("logs").textContent="密码至少 8 位";return;}
   setPass($("new_pass").value);
 };
 $("cert_btn").onclick=async()=>{
@@ -145,17 +145,17 @@ $("cert_btn").onclick=async()=>{
     headers:{"Content-Type":"application/json","x-admin-token":token},
     body:JSON.stringify({domain:$("cert_domain").value,cfToken:$("cert_token").value})});
   const j=await r.json().catch(()=>({}));
-  toast(j.log||j.error||"已提交");
+  
   $("logs").textContent="证书申请中…";
   const timer=setInterval(async()=>{
     const info=await (await fetch("/api/info",{headers:{"x-admin-token":token}})).json().catch(()=>({}));
     if(info.certState&&info.certState.status!=="running"){
       clearInterval(timer);loadInfo();
       $("logs").textContent="证书申请 "+info.certState.status+"\n"+(info.certState.log||"");
-      toast(info.certState.status==="done"?"证书申请成功":"证书申请失败");
+      
     }
   },5000);
-  $("msg").textContent=j.log||j.error||"";
+  $("logs").textContent=j.log||j.error||"";
 };
 $("load_logs").onclick=async()=>{
   const r=await fetch("/api/jobs",{headers:{"x-admin-token":token}});
@@ -171,21 +171,21 @@ $("clear_logs").onclick=async()=>{
 };
 $("copy_logs").onclick=async()=>{
   await navigator.clipboard.writeText($("logs").textContent);
-  $("msg").textContent="日志已复制";
+  $("logs").textContent="日志已复制";
 };
 $("restart").onclick=async()=>{
-  $("msg").textContent="重启中，几秒后刷新";toast("重启中，几秒后刷新");
+  $("logs").textContent="重启中，几秒后刷新";
   try{await fetch("/api/restart",{method:"POST",headers:{"x-admin-token":token}});}catch{}
 };
 $("update").onclick=async()=>{
-  toast("更新中…");if($("logs"))$("logs").textContent="更新中…";
+  if($("logs"))$("logs").textContent="更新中…";
   const r=await fetch("/api/update",{method:"POST",headers:{"x-admin-token":token}});
   const j=await r.json().catch(()=>({}));
   if($("logs"))$("logs").textContent=j.ok?"更新中，约半分钟后刷新页面":("更新失败: "+(j.log||j.error||r.status));
 };
 </script><div id="toast" style="display:none;position:fixed;left:50%;bottom:28px;transform:translateX(-50%);background:#14705c;color:#fff;padding:12px 22px;border-radius:999px;box-shadow:0 12px 32px rgba(0,0,0,.3);z-index:99;font-weight:600"></div>
 <script>
-function toast(t){const el=document.getElementById("toast");el.textContent=t;el.style.display="block";
+function el.textContent=t;el.style.display="block";
 clearTimeout(el._t);el._t=setTimeout(()=>el.style.display="none",3000);}
 document.addEventListener("click",e=>{
   const b=e.target.closest("button");if(!b)return;
