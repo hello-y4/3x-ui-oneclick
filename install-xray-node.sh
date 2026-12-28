@@ -46,7 +46,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="0.4.0"
+SCRIPT_VERSION="0.4.1"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -874,8 +874,8 @@ esac
 
 EXISTING=0
 [[ -x "$INSTALL_DIR/xray" ]] && EXISTING=1
-if [[ "$EXISTING" == 1 && "${RECONFIGURE:-0}" != 1 ]]; then
-  die "检测到已有 xray-node 安装。为防覆盖已停止；确认重配（备份旧配置、全部凭据重新生成）请加 RECONFIGURE=1 重跑"
+if [[ "$EXISTING" == 1 ]]; then
+  log "检测到已有 xray-node 安装：默认全新重装（旧配置先备份，全部凭据重新生成）"
 fi
 
 port_busy() { # $1=tcp|udp $2=端口
@@ -891,7 +891,7 @@ fi
 TMPDIR_WORK="$(mktemp -d)"
 chmod 700 "$TMPDIR_WORK"
 trap 'rm -rf "$TMPDIR_WORK"' EXIT
-trap 'warn "脚本在第 $LINENO 行出错，已停止。已完成步骤不会自动回滚，修复后可重跑（已有安装需 RECONFIGURE=1）"' ERR
+trap 'warn "脚本在第 $LINENO 行出错，已停止。已完成步骤不会自动回滚，修复后直接重跑即可"' ERR
 
 # ---------- 系统准备 ----------
 log "系统更新并安装依赖"
