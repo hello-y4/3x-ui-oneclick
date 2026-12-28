@@ -46,7 +46,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="0.4.1"
+SCRIPT_VERSION="0.4.2"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -731,7 +731,19 @@ elif [[ "$NEED_HY2" == 1 ]]; then
 fi
 if [[ "$NEED_HY2" == 1 ]]; then
   prompt_yn HY2_HOPPING "Hy2 端口跳跃" "开启" "关闭" "on" "off" "n"
-  [[ "$HY2_HOPPING" == on ]] && prompt HY2_HOP_RANGE "跳跃端口段（起始-结束）" "20000-30000"
+  if [[ "$HY2_HOPPING" == on && -z "${HY2_HOP_RANGE:-}" ]]; then
+    while true; do
+      prompt HY2_HOP_RANGE "跳跃端口段（起始-结束）" "20000-30000"
+      if [[ "$HY2_HOP_RANGE" =~ ^([0-9]+)-([0-9]+)$ ]] \
+         && (( BASH_REMATCH[1] >= 1024 && BASH_REMATCH[2] <= 65535 && BASH_REMATCH[1] < BASH_REMATCH[2] )) \
+         && (( HY2_PORT < BASH_REMATCH[1] || HY2_PORT > BASH_REMATCH[2] )); then
+        break
+      fi
+      printf '  %s端口段不合法或包含 Hy2 端口 %s，重新输入%s\n' "$C_RED" "$HY2_PORT" "$C_RESET"
+      HY2_HOP_RANGE=""
+      [[ -t 0 ]] || die "HY2_HOP_RANGE 不合法"
+    done
+  fi
 else
   HY2_HOPPING="off"
 fi
@@ -770,11 +782,21 @@ if [[ "$SUB_MODE" == on ]]; then
       if [[ -n "$_sub_port_ans" ]]; then
         SUB_PORT="$_sub_port_ans"
       else
-        SUB_PORT=$(( (RANDOM % 40000) + 20000 ))
+        while true; do
+          SUB_PORT=$(( (RANDOM % 40000) + 20000 ))
+          [[ "$NEED_XHTTP" == 0 || "$SUB_PORT" != "$XHTTP_PORT" ]] && break
+        done
         printf '      %s→ 随机端口: %s%s\n' "$C_GREEN" "$SUB_PORT" "$C_RESET"
       fi
-      [[ "$SUB_PORT" =~ ^[0-9]+$ ]] && (( SUB_PORT >= 1024 && SUB_PORT <= 65535 )) && break
-      printf '  %s端口不合法（1024-65535），重新输入%s\n' "$C_RED" "$C_RESET"
+      if [[ "$SUB_PORT" =~ ^[0-9]+$ ]] && (( SUB_PORT >= 1024 && SUB_PORT <= 65535 )); then
+        if [[ "$NEED_XHTTP" == 1 && "$SUB_PORT" == "$XHTTP_PORT" ]]; then
+          printf '  %s订阅端口不能和 XHTTP 端口重复（都是 TCP %s），重新输入%s\n' "$C_RED" "$XHTTP_PORT" "$C_RESET"
+        else
+          break
+        fi
+      else
+        printf '  %s端口不合法（1024-65535），重新输入%s\n' "$C_RED" "$C_RESET"
+      fi
       SUB_PORT=""
       [[ -t 0 ]] || die "SUB_PORT 不合法"
     done
