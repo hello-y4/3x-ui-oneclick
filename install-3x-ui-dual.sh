@@ -58,7 +58,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.29.0"
+SCRIPT_VERSION="2.29.1"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -1016,7 +1016,12 @@ if [[ "$IP_MODE" == 1 ]]; then
   _ip_cert_ok=0
   log "申请 Lets Encrypt IP 证书（$PUBLIC_IP，shortlived 约 6 天，80 端口验证）"
   if [[ ! -x /root/.acme.sh/acme.sh ]]; then
-    curl -fsSL https://get.acme.sh | sh -s "email=${ACME_EMAIL:-admin@$PUBLIC_IP}" || true
+    # IP 模式邮箱不能是 admin@IP（LE 报 invalidContact），没填邮箱就无邮箱安装
+    if [[ -n "${ACME_EMAIL:-}" ]]; then
+      curl -fsSL https://get.acme.sh | sh -s "email=$ACME_EMAIL" || true
+    else
+      curl -fsSL https://get.acme.sh | sh || true
+    fi
   fi
   if [[ -x /root/.acme.sh/acme.sh ]]; then
     /root/.acme.sh/acme.sh --set-default-ca --server letsencrypt >/dev/null 2>&1 || true
