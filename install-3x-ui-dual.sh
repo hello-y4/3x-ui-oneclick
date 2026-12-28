@@ -58,7 +58,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.29.2"
+SCRIPT_VERSION="2.29.3"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -1031,9 +1031,11 @@ if [[ "$IP_MODE" == 1 ]]; then
   fi
   if [[ -x /root/.acme.sh/acme.sh ]]; then
     /root/.acme.sh/acme.sh --set-default-ca --server letsencrypt >/dev/null 2>&1 || true
-    if /root/.acme.sh/acme.sh --issue --server letsencrypt \
-         --certificate-profile shortlived --days 3 \
-         -d "$PUBLIC_IP" --standalone --keylength ec-384; then
+    # 已有未到期证书时 --issue 提示 Add '--force' 并返回非零，直接安装已有证书
+    /root/.acme.sh/acme.sh --issue --server letsencrypt \
+      --certificate-profile shortlived --days 3 \
+      -d "$PUBLIC_IP" --standalone --keylength ec-384 || true
+    if [[ -f "/root/.acme.sh/${PUBLIC_IP}_ecc/fullchain.cer" ]]; then
       /root/.acme.sh/acme.sh --install-cert -d "$PUBLIC_IP" --ecc \
         --key-file /etc/ssl/node/key.pem \
         --fullchain-file /etc/ssl/node/fullchain.pem \
