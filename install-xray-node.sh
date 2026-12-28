@@ -39,7 +39,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="0.2.2"
+SCRIPT_VERSION="0.2.3"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -677,8 +677,11 @@ fi
 prompt_yn WARP_MODE "出口" "warp-masque" "直连" "warp-masque" "direct"
 prompt_yn ROUTING_MODE "服务端路由" "完整写入" "不写" "full" "none"
 XRAY_VERSION="${XRAY_VERSION:-latest}"
-if [[ "$IP_MODE" == 0 && "$NEED_HY2" == 1 ]]; then
+if [[ "$NEED_HY2" == 1 && "$IP_MODE" == 0 ]]; then
   prompt ACME_EMAIL "acme.sh 邮箱" "admin@$DOMAIN"
+elif [[ "$NEED_HY2" == 1 ]]; then
+  # IP 模式邮箱不能是 admin@IP（LE 会报 invalidContact），回车不填也可以
+  prompt ACME_EMAIL "acme.sh 邮箱（回车不填）" ""
 fi
 [[ "$IP_MODE" == 1 ]] || prompt_secret CF_API_TOKEN "Cloudflare API token（Zone Read + DNS Edit）"
 
@@ -807,7 +810,17 @@ mkdir -p "$CERT_DIR"
 HY2_INSECURE=0
 install_acme() {
   if [[ ! -x /root/.acme.sh/acme.sh ]]; then
-    curl -fsSL https://get.acme.sh | sh -s "email=${ACME_EMAIL:-admin@${DOMAIN:-$PUBLIC_IP}}"
+    if [[ -n "${ACME_EMAIL:-}" ]]; then
+      curl -fsSL https://get.acme.sh | sh -s "email=$ACME_EMAIL"
+    else
+      curl -fsSL https://get.acme.sh | sh
+    fi
+  fi
+  # 已装 acme.sh 时用本次邮箱注册/更新账号（修掉旧的 admin@IP 无效邮箱）
+  if [[ -n "${ACME_EMAIL:-}" && -x /root/.acme.sh/acme.sh ]]; then
+    /root/.acme.sh/acme.sh --register-account -m "$ACME_EMAIL" >/dev/null 2>&1 \
+      || /root/.acme.sh/acme.sh --update-account --accountemail "$ACME_EMAIL" >/dev/null 2>&1 \
+      || true
   fi
   /root/.acme.sh/acme.sh --set-default-ca --server letsencrypt >/dev/null 2>&1 || true
 }
@@ -829,7 +842,7 @@ elif [[ "$IP_MODE" == 1 ]]; then
   if [[ "$_ip_cert_ok" == 1 ]]; then
     log "IP 证书申请成功，acme.sh 自动续期（续期需 80 端口可达）"
   else
-    warn "IP 证书申请失败（多半是云安全组没放行 TCP 80），回退自签证书，Hy2 链接带 insecure=1"
+    warn "IP 证书申请失败（看上方 acme 报错，常见是云安全组没放行 TCP 80），回退自签证书，Hy2 链接带 insecure=1"
     openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
       -keyout "$CERT_DIR/key.pem" -out "$CERT_DIR/fullchain.pem" \
       -subj "/CN=$PUBLIC_IP" -addext "subjectAltName=IP:$PUBLIC_IP" >/dev/null 2>&1 \
