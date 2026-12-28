@@ -5,7 +5,7 @@ Debian/Ubuntu VPS 上一键搭建 3x-ui，两种模式二选一：
 1. **纯 3x-ui 版**：面板/订阅公网直连（有证书走 HTTPS）
 2. **3x-ui + Cloudflare Tunnel 版**：面板/订阅只听 127.0.0.1，经 Tunnel 暴露，面板加 Access，订阅不加
 
-两版相同：XHTTP+REALITY + Hysteria2（Salamander 混淆）节点、warp-masque/直连出口二选一（默认 warp-masque）、完整服务端路由、Clash 订阅分流。
+两版相同：XHTTP+REALITY + Hysteria2（Salamander 混淆）节点、warp-masque/直连出口二选一（默认 warp-masque）、完整服务端路由、Geodata 自动更新（每天 04:00 从 Loyalsoldier 拉 geoip.dat/geosite.dat 热重载，随完整路由一并写入）、Clash 订阅分流。
 
 ## 一键部署（VPS 上执行）
 

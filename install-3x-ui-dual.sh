@@ -14,6 +14,8 @@
 #   warp-masque 出站；完整路由 10 条：API 放行 -> 国内 DNS/HTTPDNS 拦截 ->
 #   私有 IP/广告/BT 拦截 -> CN 域名/IP 直连 -> STUN/TURN 走 warp-masque ->
 #   TCP+UDP 兜底走 warp-masque。出口选直连时兜底改 direct。
+#   Geodata 自动更新默认写入：每天 04:00 从 Loyalsoldier 拉
+#   geoip.dat/geosite.dat 热重载（不指定下载出站，走路由兜底）。
 #   Clash 订阅分流写入 subClashRules（用户现用 Mihomo 配置原文）。
 #
 # 用法：
@@ -56,7 +58,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.27.1"
+SCRIPT_VERSION="2.28.0"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -183,6 +185,18 @@ build_routing_rules() { # $1=出口标签 warp-masque|direct（中文注释，LP
   + [{type: "field", enabled: true,
       comment: (if $exit == "warp-masque" then "兜底走 WARP" else "兜底直连" end),
       network: "tcp,udp", outboundTag: $exit}]'
+}
+
+build_geodata_config() { # Xray 原生 geodata 自动更新（面板 Geodata 自动更新一节）
+  jq -n '{
+    cron: "0 4 * * *",
+    assets: [
+      {url: "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geoip.dat",
+       file: "geoip.dat"},
+      {url: "https://github.com/Loyalsoldier/v2ray-rules-dat/releases/latest/download/geosite.dat",
+       file: "geosite.dat"}
+    ]
+  }'
 }
 
 # Clash 订阅分流（写入 subClashRules，面板合并进生成的 Clash 配置；
@@ -455,6 +469,9 @@ if [[ "$SELF_TEST" == 1 ]]; then
   build_routing_rules direct | grep -qv 'warp-masque'
   build_routing_rules direct \
     | jq -e '.[8].outboundTag == "direct" and .[9].outboundTag == "direct"' >/dev/null
+  build_geodata_config | jq -e '.cron == "0 4 * * *" and (.assets | length) == 2
+    and .assets[0].file == "geoip.dat" and .assets[1].file == "geosite.dat"
+    and (has("outbound") | not)' >/dev/null
   build_clash_rules_yaml | grep -q 'MATCH,🐟 漏网之鱼'
   build_clash_rules_yaml | grep -q '🚀 节点选择'
   _warp_tmp="$(mktemp)"
@@ -464,7 +481,7 @@ if [[ "$SELF_TEST" == 1 ]]; then
     and .streamSettings.masqueSettings.warp.address[0] == "172.16.0.2/32"' >/dev/null
   rm -f "$_warp_tmp"
   bash -n "$0"
-  log "self-test 通过：入站 JSON、完整路由、Clash 分流、warp-masque 出站、语法均正常"
+  log "self-test 通过：入站 JSON、完整路由、Geodata 自动更新、Clash 分流、warp-masque 出站、语法均正常"
   exit 0
 fi
 
@@ -763,7 +780,7 @@ cat <<EOF
 订阅    $SUB_URL_PLAN
 节点    $NODE_HOST $([[ "$IP_MODE" == 1 ]] && echo "IP 直连" || echo "灰云直连")，模式 $NODE_MODE（TCP/UDP $NODE_PORT）
 出口    $([[ "$WARP_MODE" == warp-masque ]] && echo "warp-masque（注册 WARP 设备，兜底/STUN 走 WARP）" || echo "VPS 直连")
-路由    $ROUTING_MODE（完整 10 条 + Clash 订阅分流）
+路由    $ROUTING_MODE（完整 10 条 + Geodata 每天 04:00 自动更新 + Clash 订阅分流）
 版本    3x-ui $XUI_VERSION（来源 $([[ "$XUI_SOURCE" == mirror ]] && echo "本地仓库" || echo "官方")）
 Tunnel  $([[ "$MODE" == pure ]] && echo "不装" || ([[ -n "${TUNNEL_TOKEN:-}" || -n "${CF_ACCOUNT_ID:-}" ]] && echo "自动安装 cloudflared 服务" || echo "跳过，稍后手动装"))
 证书    $([[ "$IP_MODE" == 1 ]] && echo "LE IP 证书（80 验证，失败回退自签）" || ([[ -n "${CF_API_TOKEN:-}" ]] && echo "acme.sh DNS 验证签通配证书 + 自动建 A 记录" || echo "不自动签发"))
@@ -1185,7 +1202,7 @@ Clash 订阅:  $SUB_BASE/$CLASH_PATH/${SUB_ID:-（尚未生成）}（含分流�
 节点域名:   $NODE_HOST（灰云 A -> $PUBLIC_IP）
 节点模式:   $NODE_MODE（端口 $NODE_PORT）
 出口:       ${EXIT_TAG:-direct}（WARP_MODE=$WARP_MODE）${WARP_FAIL:+ 失败原因: $WARP_FAIL}
-路由:       $ROUTING_MODE（完整 10 条）
+路由:       $ROUTING_MODE（完整 10 条，Geodata 每天 04:00 从 Loyalsoldier 自动更新）
 客户端 UUID: ${CLIENT_UUID:-（尚未生成）}
 subId:      ${SUB_ID:-（尚未生成）}
 EOF
@@ -1407,14 +1424,16 @@ if [[ "$ROUTING_MODE" == full ]]; then
     warn "warp-masque 出站未生成，路由出口强制改 direct"
     EXIT_TAG="direct"
   fi
-  log "写入完整路由（10 条，兜底 $EXIT_TAG）+ 常规配置（Freedom AsIs/Happy Eyeballs 250ms/IPIfNonMatch）"
+  log "写入完整路由（10 条，兜底 $EXIT_TAG）+ Geodata 自动更新（每天 04:00 Loyalsoldier）+ 常规配置（Freedom AsIs/Happy Eyeballs 250ms/IPIfNonMatch）"
   build_routing_rules "$EXIT_TAG" >"$TMPDIR_WORK/rules.json"
+  build_geodata_config >"$TMPDIR_WORK/geodata.json"
   if [[ "$EXIT_TAG" == direct ]] && grep -q 'warp-masque' "$TMPDIR_WORK/rules.json"; then
     die "内部错误：直连模式路由仍含 warp-masque 标签，已停止避免面板报错"
   fi
   if api_post "$TMPDIR_WORK/xray.json" - /panel/api/xray/ /panel/xray/; then
     python3 - "$TMPDIR_WORK/xray.json" "$TMPDIR_WORK/xray-new.json" \
-      "$TMPDIR_WORK/rules.json" "$WARP_OUTBOUND_FILE" "$EXIT_TAG" <<'PYEOF2'
+      "$TMPDIR_WORK/rules.json" "$WARP_OUTBOUND_FILE" "$EXIT_TAG" \
+      "$TMPDIR_WORK/geodata.json" <<'PYEOF2'
 import json, sys
 resp = json.load(open(sys.argv[1]))
 obj = resp.get("obj")
@@ -1438,6 +1457,7 @@ cfg["routing"]["domainStrategy"] = "IPIfNonMatch"
 cfg["routing"].pop("script", None)
 cfg["routing"]["rules"] = rules
 cfg["routing"].pop("balancers", None)
+cfg["geodata"] = json.load(open(sys.argv[6]))
 outbounds = [o for o in (cfg.get("outbounds") or [])
              if not (isinstance(o, dict) and o.get("tag") == "warp-masque")]
 tags = {o.get("tag") for o in outbounds if isinstance(o, dict)}
