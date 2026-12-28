@@ -46,7 +46,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="0.4.4"
+SCRIPT_VERSION="0.4.5"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -1022,14 +1022,17 @@ elif [[ "$IP_MODE" == 1 ]]; then
   _ip_cert_ok=0
   log "申请 Lets Encrypt IP 证书（$PUBLIC_IP，shortlived 约 6 天，80 端口验证）"
   install_acme || true
-  if [[ -x /root/.acme.sh/acme.sh ]] \
-     && /root/.acme.sh/acme.sh --issue --server letsencrypt \
-          --certificate-profile shortlived --days 3 \
-          -d "$PUBLIC_IP" --standalone --keylength ec-384; then
-    /root/.acme.sh/acme.sh --install-cert -d "$PUBLIC_IP" --ecc \
-      --key-file "$CERT_DIR/key.pem" \
-      --fullchain-file "$CERT_DIR/fullchain.pem" \
-      --reloadcmd "systemctl restart xray-node || true" && _ip_cert_ok=1
+  if [[ -x /root/.acme.sh/acme.sh ]]; then
+    # 已有未到期证书时 --issue 会提示 Add '--force' 并返回非零，此时直接安装已有证书
+    /root/.acme.sh/acme.sh --issue --server letsencrypt \
+      --certificate-profile shortlived --days 3 \
+      -d "$PUBLIC_IP" --standalone --keylength ec-384 || true
+    if [[ -f "/root/.acme.sh/${PUBLIC_IP}_ecc/fullchain.cer" ]]; then
+      /root/.acme.sh/acme.sh --install-cert -d "$PUBLIC_IP" --ecc \
+        --key-file "$CERT_DIR/key.pem" \
+        --fullchain-file "$CERT_DIR/fullchain.pem" \
+        --reloadcmd "systemctl restart xray-node xray-node-sub || true" && _ip_cert_ok=1
+    fi
   fi
   if [[ "$_ip_cert_ok" == 1 ]]; then
     log "IP 证书申请成功，acme.sh 自动续期（续期需 80 端口可达）"
@@ -1060,11 +1063,11 @@ else
   /root/.acme.sh/acme.sh --install-cert -d "$NODE_HOST" \
     --key-file "$CERT_DIR/key.pem" \
     --fullchain-file "$CERT_DIR/fullchain.pem" \
-    --reloadcmd "systemctl restart xray-node || true" \
+    --reloadcmd "systemctl restart xray-node xray-node-sub || true" \
   || /root/.acme.sh/acme.sh --install-cert -d "$NODE_HOST" --ecc \
     --key-file "$CERT_DIR/key.pem" \
     --fullchain-file "$CERT_DIR/fullchain.pem" \
-    --reloadcmd "systemctl restart xray-node || true" \
+    --reloadcmd "systemctl restart xray-node xray-node-sub || true" \
   || die "证书安装失败"
 fi
 if [[ "$NEED_HY2" == 1 ]]; then
