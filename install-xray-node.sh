@@ -7,8 +7,9 @@
 #   完整路由 9 条：国内 DNS/HTTPDNS 拦截 -> 私有 IP/广告/BT 拦截 ->
 #   CN 域名/IP 直连 -> STUN/TURN 走 warp-masque -> TCP+UDP 兜底走 warp-masque。
 #   出口选直连时兜底改 direct。Geodata 每天 04:00 自动更新（Loyalsoldier）。
-#   装完打印订阅：v2rayN 两条链接 + Clash/Mihomo 完整配置（含分流规则）。
-#   没有面板、没有订阅 HTTP 服务；汇总写 /root/xray-node-summary.txt（600），
+#   装完打印订阅：v2rayN 链接 + Clash/Mihomo 完整配置（含分流规则），
+#   并内置订阅短链服务（自定义端口+路径，v2rayN/Clash 两条，有真证书走 HTTPS）。
+#   没有面板；汇总写 /root/xray-node-summary.txt（600），
 #   Clash 配置写 /root/xray-node-clash.yaml。
 #
 # 用法：
@@ -30,6 +31,10 @@
 #   WARP_MODE     出口 warp-masque | direct（直连），默认 warp-masque
 #   ROUTING_MODE  full | none，默认 full
 #   XRAY_VERSION  默认 latest，可填 v26.12.22
+#   SUB_MODE      订阅短链服务 on | off，默认 on
+#   SUB_PORT      订阅端口（回车随机分配）
+#   SUB_PATH      v2rayN 短链路径（自定义 / 回车随机 16 位）
+#   CLASH_SUB_PATH Clash 短链路径（自定义 / 回车默认 <SUB_PATH>-clash）
 #   CF_API_TOKEN  Cloudflare API token（可跳过）。权限 Zone Read + DNS Edit；
 #                 给了就自动建灰云 A 记录 + DNS 验证签证书
 #   ACME_EMAIL/PUBLIC_IP/RECONFIGURE/ASSUME_YES
@@ -39,7 +44,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="0.2.3"
+SCRIPT_VERSION="0.3.0"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -485,6 +490,59 @@ rules:
 YAML
 }
 
+# 订阅短链服务（python3 标准库，只认两条精确路径，其余 404，不记访问日志）
+build_sub_server_py() {
+  cat <<'PYEOF'
+import os, ssl
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+PORT = int(os.environ["SUB_PORT"])
+ROUTES = {
+    "/" + os.environ["SUB_PATH"]: (os.environ["SUB_FILE"], "text/plain; charset=utf-8"),
+    "/" + os.environ["CLASH_SUB_PATH"]: (os.environ["CLASH_SERVE_FILE"], "text/yaml; charset=utf-8"),
+}
+
+class Handler(BaseHTTPRequestHandler):
+    def _serve(self, head_only=False):
+        route = ROUTES.get(self.path.split("?", 1)[0])
+        if route is None:
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        try:
+            with open(route[0], "rb") as f:
+                body = f.read()
+        except OSError:
+            self.send_response(500)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", route[1])
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        if not head_only:
+            self.wfile.write(body)
+    def do_GET(self):
+        self._serve()
+    def do_HEAD(self):
+        self._serve(head_only=True)
+    def log_message(self, *args):
+        pass
+
+server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+cert = os.environ.get("SUB_CERT", "")
+key = os.environ.get("SUB_KEY", "")
+if cert and key:
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(cert, key)
+    server.socket = ctx.wrap_socket(server.socket, server_side=True)
+server.serve_forever()
+PYEOF
+}
+
 if [[ "$SELF_TEST" == 1 ]]; then
   command -v jq >/dev/null || die "self-test 需要 jq"
   CLIENT_UUID="00000000-0000-4000-8000-000000000000"
@@ -532,8 +590,14 @@ if [[ "$SELF_TEST" == 1 ]]; then
   build_xray_config "" | jq -e '(.inbounds | length) == 1
     and .inbounds[0].tag == "hy2-in" and .inbounds[0].port == 8443' >/dev/null
   NEED_XHTTP=1
+  if command -v python3 >/dev/null; then
+    _sub_tmp="$(mktemp)"
+    build_sub_server_py >"$_sub_tmp"
+    python3 -m py_compile "$_sub_tmp" || die "self-test 失败：订阅服务 python 语法"
+    rm -f "$_sub_tmp"
+  fi
   bash -n "$0"
-  log "self-test 通过：Xray 配置、路由、Geodata、warp-masque 出站、订阅链接、Clash 配置、语法均正常"
+  log "self-test 通过：Xray 配置、路由、Geodata、warp-masque 出站、订阅链接、Clash 配置、订阅短链服务、语法均正常"
   exit 0
 fi
 
@@ -676,6 +740,39 @@ else
 fi
 prompt_yn WARP_MODE "出口" "warp-masque" "直连" "warp-masque" "direct"
 prompt_yn ROUTING_MODE "服务端路由" "完整写入" "不写" "full" "none"
+prompt_yn SUB_MODE "订阅短链" "开启（自定义端口+路径）" "不开" "on" "off"
+if [[ "$SUB_MODE" == on ]]; then
+  if [[ -z "${SUB_PORT:-}" ]]; then
+    while true; do
+      ui_ask "订阅端口"
+      printf ' %s（自定义填数字 / 回车随机分配）%s: ' "$C_DIM" "$C_RESET"
+      _sub_port_ans=""
+      [[ -t 0 ]] && { read -r _sub_port_ans || true; }
+      if [[ -n "$_sub_port_ans" ]]; then
+        SUB_PORT="$_sub_port_ans"
+      else
+        SUB_PORT=$(( (RANDOM % 40000) + 20000 ))
+        printf '      %s→ 随机端口: %s%s\n' "$C_GREEN" "$SUB_PORT" "$C_RESET"
+      fi
+      [[ "$SUB_PORT" =~ ^[0-9]+$ ]] && (( SUB_PORT >= 1024 && SUB_PORT <= 65535 )) && break
+      printf '  %s端口不合法（1024-65535），重新输入%s\n' "$C_RED" "$C_RESET"
+      SUB_PORT=""
+      [[ -t 0 ]] || die "SUB_PORT 不合法"
+    done
+  fi
+  if [[ -z "${SUB_PATH:-}" && -t 0 ]]; then
+    ui_ask "v2rayN 短链路径"
+    printf ' %s（自定义输入 / 回车随机生成）%s: ' "$C_DIM" "$C_RESET"
+    read -r SUB_PATH || true
+  fi
+  if [[ -z "${SUB_PATH:-}" ]]; then
+    SUB_PATH="$(rand_alnum 16)"
+    printf '      %s→ 随机路径: /%s%s\n' "$C_GREEN" "$SUB_PATH" "$C_RESET"
+  fi
+  SUB_PATH="${SUB_PATH#/}"; SUB_PATH="${SUB_PATH%/}"
+  prompt CLASH_SUB_PATH "Clash 短链路径（自定义输入 / 回车默认）" "$SUB_PATH-clash"
+  CLASH_SUB_PATH="${CLASH_SUB_PATH#/}"; CLASH_SUB_PATH="${CLASH_SUB_PATH%/}"
+fi
 XRAY_VERSION="${XRAY_VERSION:-latest}"
 if [[ "$NEED_HY2" == 1 && "$IP_MODE" == 0 ]]; then
   prompt ACME_EMAIL "acme.sh 邮箱" "admin@$DOMAIN"
@@ -691,6 +788,16 @@ case "$WARP_MODE" in
   *) die "出口只能选 warp-masque 或 direct（直连）" ;;
 esac
 case "$ROUTING_MODE" in full|none) ;; *) die "ROUTING_MODE 只能是 full/none" ;; esac
+case "$SUB_MODE" in on|off) ;; *) die "SUB_MODE 只能是 on/off" ;; esac
+if [[ "$SUB_MODE" == on ]]; then
+  [[ "$SUB_PORT" =~ ^[0-9]+$ ]] && (( SUB_PORT >= 1024 && SUB_PORT <= 65535 )) \
+    || die "订阅端口不合法: $SUB_PORT"
+  [[ "$NEED_XHTTP" == 0 || "$SUB_PORT" != "$XHTTP_PORT" ]] \
+    || die "订阅端口不能和 XHTTP 端口相同（都是 TCP）"
+  [[ "$SUB_PATH" =~ ^[A-Za-z0-9_-]+$ ]] || die "短链路径只能是字母、数字、-、_"
+  [[ "$CLASH_SUB_PATH" =~ ^[A-Za-z0-9_-]+$ ]] || die "Clash 短链路径只能是字母、数字、-、_"
+  [[ "$SUB_PATH" != "$CLASH_SUB_PATH" ]] || die "两条短链路径不能相同"
+fi
 [[ "$XRAY_VERSION" == latest || "$XRAY_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
   || die "XRAY_VERSION 格式应为 latest 或 vX.Y.Z"
 for _p in "$XHTTP_PORT" "$HY2_PORT"; do
@@ -712,7 +819,7 @@ cat <<EOF
   ${C_BOLD}路由${C_RESET}    $ROUTING_MODE（完整 9 条 + Geodata 每天 04:00 自动更新）
   ${C_BOLD}版本${C_RESET}    Xray-core $XRAY_VERSION（官方）
   ${C_BOLD}证书${C_RESET}    $([[ "$NEED_HY2" == 0 ]] && echo "不需要（单 XHTTP+REALITY）" || ([[ "$IP_MODE" == 1 ]] && echo "LE IP 证书（80 验证，失败回退自签）" || ([[ -n "${CF_API_TOKEN:-}" ]] && echo "acme.sh DNS 验证 + 自动建灰云 A 记录" || echo "acme.sh 80 端口验证（域名需先指向本机）")))
-  ${C_BOLD}订阅${C_RESET}    装完打印 v2rayN 链接 + Clash 配置文件（无面板、无订阅服务）
+  ${C_BOLD}订阅${C_RESET}    $([[ "$SUB_MODE" == on ]] && echo "短链服务 TCP $SUB_PORT，路径 /$SUB_PATH 与 /$CLASH_SUB_PATH（有真证书走 HTTPS）" || echo "不开启短链，只打印链接 + Clash 配置文件")
 EOF
 ui_line
 if [[ "$DRY_RUN" == 1 ]]; then
@@ -749,6 +856,7 @@ if [[ "$EXISTING" == 0 ]]; then
   command -v ss >/dev/null || apt-get install -y iproute2 >/dev/null
   if [[ "$NEED_XHTTP" == 1 ]] && port_busy tcp "$XHTTP_PORT"; then die "TCP $XHTTP_PORT 已被占用"; fi
   if [[ "$NEED_HY2" == 1 ]] && port_busy udp "$HY2_PORT"; then die "UDP $HY2_PORT 已被占用"; fi
+  if [[ "$SUB_MODE" == on ]] && port_busy tcp "$SUB_PORT"; then die "订阅端口 TCP $SUB_PORT 已被占用"; fi
 fi
 
 TMPDIR_WORK="$(mktemp -d)"
@@ -1049,6 +1157,7 @@ log "xray-node 已启动（$NODE_DESC）"
 if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
   [[ "$NEED_XHTTP" == 1 ]] && ufw allow "$XHTTP_PORT/tcp" >/dev/null
   [[ "$NEED_HY2" == 1 ]] && ufw allow "$HY2_PORT/udp" >/dev/null
+  [[ "$SUB_MODE" == on ]] && ufw allow "$SUB_PORT/tcp" >/dev/null
   log "ufw 已放行节点端口"
 fi
 
@@ -1080,6 +1189,75 @@ Hy2 混淆密码: $HY2_OBFS_PASSWORD
 fi
 build_clash_yaml >"$CLASH_FILE"
 chmod 600 "$CLASH_FILE"
+
+# ---------- 订阅短链服务 ----------
+SUB_V2RAYN_URL=""; SUB_CLASH_URL=""; SUB_SUMMARY=""
+if [[ "$SUB_MODE" == on ]]; then
+  printf '%s' "$LINKS_BLOCK" | base64 -w0 >"$CONFIG_DIR/sub.txt"
+  cp "$CLASH_FILE" "$CONFIG_DIR/clash.yaml"
+  chmod 600 "$CONFIG_DIR/sub.txt" "$CONFIG_DIR/clash.yaml"
+  build_sub_server_py >"$INSTALL_DIR/sub-server.py"
+  chmod 755 "$INSTALL_DIR/sub-server.py"
+  # 有真证书才走 HTTPS（自签证书客户端会拒，退回 HTTP）
+  SUB_SCHEME="http"; _sub_cert=""; _sub_key=""
+  if [[ "$NEED_HY2" == 1 && "${HY2_INSECURE:-0}" == 0 \
+        && -f "$CERT_DIR/fullchain.pem" && -f "$CERT_DIR/key.pem" ]]; then
+    SUB_SCHEME="https"
+    _sub_cert="$CERT_DIR/fullchain.pem"
+    _sub_key="$CERT_DIR/key.pem"
+  fi
+  umask 077
+  cat >"$CONFIG_DIR/sub.env" <<EOF
+SUB_PORT=$SUB_PORT
+SUB_PATH=$SUB_PATH
+CLASH_SUB_PATH=$CLASH_SUB_PATH
+SUB_FILE=$CONFIG_DIR/sub.txt
+CLASH_SERVE_FILE=$CONFIG_DIR/clash.yaml
+SUB_CERT=$_sub_cert
+SUB_KEY=$_sub_key
+EOF
+  chmod 600 "$CONFIG_DIR/sub.env"
+  cat >/etc/systemd/system/xray-node-sub.service <<EOF
+[Unit]
+Description=Xray Node Subscription Short Links
+After=network.target
+
+[Service]
+Type=simple
+User=root
+EnvironmentFile=$CONFIG_DIR/sub.env
+ExecStart=/usr/bin/python3 $INSTALL_DIR/sub-server.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload
+  systemctl enable xray-node-sub >/dev/null
+  systemctl restart xray-node-sub
+  sleep 1
+  if ! systemctl is-active --quiet xray-node-sub; then
+    journalctl -u xray-node-sub -n 30 --no-pager >&2 || true
+    die "订阅短链服务启动失败，查上方日志"
+  fi
+  # 本机自测两条短链
+  _curl_opt=(-fsS --max-time 5)
+  [[ "$SUB_SCHEME" == https ]] && _curl_opt+=(-k)
+  curl "${_curl_opt[@]}" "$SUB_SCHEME://127.0.0.1:$SUB_PORT/$SUB_PATH" >/dev/null \
+    || die "订阅短链本机自测失败（v2rayN 路径）"
+  curl "${_curl_opt[@]}" "$SUB_SCHEME://127.0.0.1:$SUB_PORT/$CLASH_SUB_PATH" >/dev/null \
+    || die "订阅短链本机自测失败（Clash 路径）"
+  SUB_V2RAYN_URL="$SUB_SCHEME://$NODE_HOST:$SUB_PORT/$SUB_PATH"
+  SUB_CLASH_URL="$SUB_SCHEME://$NODE_HOST:$SUB_PORT/$CLASH_SUB_PATH"
+  SUB_SUMMARY="v2rayN 短链: $SUB_V2RAYN_URL
+Clash 短链:  $SUB_CLASH_URL
+"
+  log "订阅短链已开启并自测通过（$SUB_SCHEME，TCP $SUB_PORT）"
+else
+  systemctl stop xray-node-sub >/dev/null 2>&1 || true
+  systemctl disable xray-node-sub >/dev/null 2>&1 || true
+fi
 umask 077
 cat >"$SUMMARY" <<EOF
 Xray 节点汇总（$(date '+%F %T')，脚本 v$SCRIPT_VERSION，无面板）
@@ -1090,7 +1268,7 @@ Xray 版本:  $XRAY_VERSION
 路由:       $ROUTING_MODE（完整 9 条，Geodata 每天 04:00 从 Loyalsoldier 自动更新）
 ${XHTTP_SUMMARY}${HY2_SUMMARY}配置文件:   $CONFIG_DIR/config.json
 Clash 配置: $CLASH_FILE
-服务:       systemctl status xray-node
+${SUB_SUMMARY}服务:       systemctl status xray-node
 
 v2rayN 订阅:
 $LINKS_BLOCK
@@ -1102,6 +1280,7 @@ cat <<EOF
   ${C_BOLD}v2rayN${C_RESET}（复制导入）:
 $(printf '%s\n' "$LINKS_BLOCK" | sed 's/^/  /')
 
+$([[ "$SUB_MODE" == on ]] && printf '  %sv2rayN 短链%s: %s\n  %sClash 短链%s:  %s\n' "$C_BOLD" "$C_RESET" "$SUB_V2RAYN_URL" "$C_BOLD" "$C_RESET" "$SUB_CLASH_URL")
   ${C_BOLD}Clash/Mihomo${C_RESET}: 完整配置已写 $CLASH_FILE（含节点与分流规则）
   ${C_BOLD}汇总${C_RESET}: $SUMMARY
   ${C_BOLD}出口${C_RESET}: $EXIT_TAG${WARP_FAIL:+（$WARP_FAIL）}
@@ -1113,4 +1292,5 @@ if [[ "$NEED_HY2" == 1 ]]; then
   [[ -n "$_fw_hint" ]] && _fw_hint="$_fw_hint 和 "
   _fw_hint="${_fw_hint}UDP $HY2_PORT"
 fi
+[[ "$SUB_MODE" == on ]] && _fw_hint="$_fw_hint 和订阅 TCP $SUB_PORT"
 warn "云安全组记得放行 $_fw_hint；节点域名保持灰云（DNS only）"
