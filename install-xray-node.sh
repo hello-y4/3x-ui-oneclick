@@ -44,7 +44,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="0.3.0"
+SCRIPT_VERSION="0.3.1"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -924,7 +924,13 @@ install_acme() {
       curl -fsSL https://get.acme.sh | sh
     fi
   fi
-  # 已装 acme.sh 时用本次邮箱注册/更新账号（修掉旧的 admin@IP 无效邮箱）
+  # 清掉旧版本存下的 admin@IP 无效邮箱（LE invalidContact），否则不填邮箱也会带上
+  if [[ -d /root/.acme.sh ]]; then
+    grep -rlE "ACCOUNT_EMAIL=.*@[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+" \
+      /root/.acme.sh --include="account.conf" 2>/dev/null \
+      | while read -r _ac; do sed -i "/^ACCOUNT_EMAIL=/d" "$_ac"; done || true
+  fi
+  # 已装 acme.sh 时用本次邮箱注册/更新账号
   if [[ -n "${ACME_EMAIL:-}" && -x /root/.acme.sh/acme.sh ]]; then
     /root/.acme.sh/acme.sh --register-account -m "$ACME_EMAIL" >/dev/null 2>&1 \
       || /root/.acme.sh/acme.sh --update-account --accountemail "$ACME_EMAIL" >/dev/null 2>&1 \
