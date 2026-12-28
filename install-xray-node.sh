@@ -25,8 +25,8 @@
 #   NODE_MODE     both | xhttp | hy2，默认 both（菜单可选单节点）
 #   XHTTP_PORT    XHTTP 端口（TCP），默认 443
 #   HY2_PORT      Hy2 端口（UDP），默认与 XHTTP 同端口；填别的就是双端口
-#   REALITY_DEST  默认 aws.amazon.com:443，只填域名自动补 :443
-#   REALITY_SNI   默认跟随 REALITY_DEST 的域名
+#   REALITY_SNI   只填 SNI 域名，目标自动识别为 域名:443（填 域名:端口 可改目标端口）
+#   REALITY_DEST  可选，预设目标 域名:端口（给了就不再问 SNI）
 #   WARP_MODE     出口 warp-masque | direct（直连），默认 warp-masque
 #   ROUTING_MODE  full | none，默认 full
 #   XRAY_VERSION  默认 latest，可填 v26.12.22
@@ -39,7 +39,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="0.2.1"
+SCRIPT_VERSION="0.2.2"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -655,10 +655,21 @@ fi
 XHTTP_PORT="${XHTTP_PORT:-443}"
 HY2_PORT="${HY2_PORT:-443}"
 if [[ "$NEED_XHTTP" == 1 ]]; then
-  prompt REALITY_DEST "REALITY 目标（域名或 域名:端口）" "aws.amazon.com:443"
-  [[ "$REALITY_DEST" == *:* ]] || REALITY_DEST="$REALITY_DEST:443"
-  prompt REALITY_SNI "REALITY SNI" "${REALITY_DEST%:*}"
-  [[ -n "$REALITY_SNI" ]] || REALITY_SNI="${REALITY_DEST%:*}"
+  # 只填 SNI，目标自动识别：域名 -> 域名:443；填 域名:端口 则目标用该端口
+  if [[ -z "${REALITY_DEST:-}" ]]; then
+    prompt REALITY_SNI "REALITY SNI（目标自动用 域名:443）" "aws.amazon.com"
+    REALITY_SNI="${REALITY_SNI#https://}"; REALITY_SNI="${REALITY_SNI#http://}"
+    REALITY_SNI="${REALITY_SNI%/}"
+    if [[ "$REALITY_SNI" == *:* ]]; then
+      REALITY_DEST="$REALITY_SNI"
+      REALITY_SNI="${REALITY_SNI%:*}"
+    else
+      REALITY_DEST="$REALITY_SNI:443"
+    fi
+  else
+    [[ "$REALITY_DEST" == *:* ]] || REALITY_DEST="$REALITY_DEST:443"
+    REALITY_SNI="${REALITY_SNI:-${REALITY_DEST%:*}}"
+  fi
 else
   REALITY_DEST="${REALITY_DEST:-aws.amazon.com:443}"
   REALITY_SNI="${REALITY_SNI:-aws.amazon.com}"
