@@ -7,6 +7,23 @@ command -v apt-get >/dev/null || { echo "只支持 Debian/Ubuntu（apt）"; exit
 
 log() { printf '\033[1;32m[+]\033[0m %s\n' "$*"; }
 
+if [[ -t 1 ]]; then
+  C_RESET=$'\033[0m' C_BOLD=$'\033[1m' C_DIM=$'\033[2m'
+  C_CYAN=$'\033[1;36m' C_GREEN=$'\033[1;32m' C_YELLOW=$'\033[1;33m' C_RED=$'\033[1;31m'
+else
+  C_RESET="" C_BOLD="" C_DIM="" C_CYAN="" C_GREEN="" C_YELLOW="" C_RED=""
+fi
+ui_line()  { printf '%s━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━%s\n' "$C_CYAN" "$C_RESET"; }
+ui_title() { printf '\n'; ui_line; printf '  %s%s%s\n' "$C_BOLD" "$1" "$C_RESET"; ui_line; }
+ui_opt() { # $1=编号 $2=标题 $3=说明 $4=徽标(可空) $5=编号颜色(默认黄)
+  printf '  %s[%s]%s %s%s%s' "${5:-$C_YELLOW}" "$1" "$C_RESET" "$C_BOLD" "$2" "$C_RESET"
+  [[ -n "${4:-}" ]] && printf ' %s（%s）%s' "$C_GREEN" "$4" "$C_RESET"
+  printf '\n'
+  if [[ -n "${3:-}" ]]; then printf '      %s%s%s\n' "$C_DIM" "$3" "$C_RESET"; fi
+  return 0
+}
+ui_ask() { printf '  %s›%s %s%s%s' "$C_CYAN" "$C_RESET" "$C_BOLD" "$1" "$C_RESET"; }
+
 do_bbr() {
   log "开启 BBR"
   modprobe tcp_bbr 2>/dev/null || true
@@ -40,7 +57,9 @@ do_swap_add() {
   fi
   local size="${SWAP_SIZE:-}"
   if [[ -z "$size" ]]; then
-    read -r -p "Swap 大小 GB（自定义输入 / 回车 2G）: " size || true
+    ui_ask "Swap 大小 GB"
+    printf ' %s（自定义输入 / 回车 2G）%s: ' "$C_DIM" "$C_RESET"
+    read -r size || true
     size="${size:-2}"
   fi
   [[ "$size" =~ ^[0-9]+$ ]] && (( size >= 1 && size <= 64 )) \
@@ -104,17 +123,19 @@ UNIT
 }
 
 while true; do
-  echo
-  echo "VPS 系统优化："
-  echo "  1) 开启 BBR"
-  echo "  2) 系统更新 apt upgrade"
-  echo "  3) 上海时区 + 时间同步"
-  echo "  4) 添加 Swap 虚拟内存"
-  echo "  5) 删除 Swap 虚拟内存"
-  echo "  6) 开放本机防火墙全部端口"
-  echo "  7) 全部执行（1+2+3+6，Swap 除外）"
-  echo "  0) 退出"
-  read -r -p "输入 0-7: " ans || break
+  ui_title "VPS 系统优化"
+  ui_opt 1 "开启 BBR" ""
+  ui_opt 2 "系统更新" "apt upgrade"
+  ui_opt 3 "上海时区 + 时间同步" ""
+  ui_opt 4 "添加 Swap 虚拟内存" ""
+  ui_opt 5 "删除 Swap 虚拟内存" ""
+  ui_opt 6 "开放本机防火墙全部端口" ""
+  ui_opt 7 "全部执行" "1+2+3+6，Swap 除外" "" "$C_GREEN"
+  ui_opt 0 "退出" ""
+  ui_line
+  ui_ask "输入 0-7"
+  printf ': '
+  read -r ans || break
   case "$ans" in
     1) do_bbr ;;
     2) do_upgrade ;;
@@ -124,6 +145,6 @@ while true; do
     6) do_firewall ;;
     7) do_bbr; do_upgrade; do_tz; do_firewall ;;
     0) break ;;
-    *) echo "请输入 0-7" ;;
+    *) printf '  %s请输入 0-7%s\n' "$C_RED" "$C_RESET" ;;
   esac
 done

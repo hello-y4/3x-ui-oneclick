@@ -58,7 +58,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.28.1"
+SCRIPT_VERSION="2.29.0"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -73,6 +73,24 @@ done
 log()  { printf '\033[1;32m[+]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[!]\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31m[x]\033[0m %s\n' "$*" >&2; exit 1; }
+
+# 交互界面配色（非终端输出时自动关闭，不污染日志）
+if [[ -t 1 ]]; then
+  C_RESET=$'\033[0m' C_BOLD=$'\033[1m' C_DIM=$'\033[2m'
+  C_CYAN=$'\033[1;36m' C_GREEN=$'\033[1;32m' C_YELLOW=$'\033[1;33m' C_RED=$'\033[1;31m'
+else
+  C_RESET="" C_BOLD="" C_DIM="" C_CYAN="" C_GREEN="" C_YELLOW="" C_RED=""
+fi
+ui_line()  { printf '%s━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━%s\n' "$C_CYAN" "$C_RESET"; }
+ui_title() { printf '\n'; ui_line; printf '  %s%s%s\n' "$C_BOLD" "$1" "$C_RESET"; ui_line; }
+ui_opt() { # $1=编号 $2=标题 $3=说明 $4=徽标(可空) $5=编号颜色(默认黄)
+  printf '  %s[%s]%s %s%s%s' "${5:-$C_YELLOW}" "$1" "$C_RESET" "$C_BOLD" "$2" "$C_RESET"
+  [[ -n "${4:-}" ]] && printf ' %s（%s）%s' "$C_GREEN" "$4" "$C_RESET"
+  printf '\n'
+  if [[ -n "${3:-}" ]]; then printf '      %s%s%s\n' "$C_DIM" "$3" "$C_RESET"; fi
+  return 0
+}
+ui_ask() { printf '  %s›%s %s%s%s' "$C_CYAN" "$C_RESET" "$C_BOLD" "$1" "$C_RESET"; }
 
 rand_alnum() { # $1=长度（不用 tr|head，避免 pipefail 下 SIGPIPE）
   local chars="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789" out="" i
@@ -490,7 +508,10 @@ prompt() { # $1=变量名 $2=提示 $3=默认值
   local var="$1" text="$2" def="${3:-}" val=""
   if [[ -n "${!var:-}" ]]; then return; fi
   if [[ -t 0 ]]; then
-    read -r -p "$text${def:+ [$def]}: " val || true
+    ui_ask "$text"
+    [[ -n "$def" ]] && printf ' %s[%s]%s' "$C_GREEN" "$def" "$C_RESET"
+    printf ': '
+    read -r val || true
   fi
   printf -v "$var" '%s' "${val:-$def}"
 }
@@ -498,7 +519,9 @@ prompt_secret() { # $1=变量名 $2=提示
   local var="$1" text="$2" val=""
   if [[ -n "${!var:-}" ]]; then return; fi
   if [[ -t 0 ]]; then
-    read -r -s -p "$text（直接回车跳过）: " val || true
+    ui_ask "$text"
+    printf ' %s（直接回车跳过）%s: ' "$C_DIM" "$C_RESET"
+    read -r -s val || true
     echo
   fi
   printf -v "$var" '%s' "$val"
@@ -506,15 +529,14 @@ prompt_secret() { # $1=变量名 $2=提示
 
 if [[ -z "${MODE:-}" ]]; then
   if [[ -t 0 ]]; then
-    printf '\n\033[1;36m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m\n'
-    printf '  \033[1m请选择搭建模式\033[0m\n'
-    printf '\033[1;36m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m\n'
-    printf '  \033[1;33m[1]\033[0m \033[1m纯 3x-ui 版\033[0m\n'
-    printf '      面板/订阅公网直连\n\n'
-    printf '  \033[1;32m[2]\033[0m \033[1m3x-ui + Tunnel 版\033[0m \033[1;32m（默认）\033[0m\n'
-    printf '      面板/订阅只走 Cloudflare Tunnel\n'
-    printf '\033[1;36m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m\n'
-    read -r -p "输入 1 或 2 [2]: " _mode_ans || true
+    ui_title "请选择搭建模式"
+    ui_opt 1 "纯 3x-ui 版" "面板/订阅公网直连"
+    echo
+    ui_opt 2 "3x-ui + Tunnel 版" "面板/订阅只走 Cloudflare Tunnel" "默认" "$C_GREEN"
+    ui_line
+    ui_ask "输入 1 或 2"
+    printf ' %s[2]%s: ' "$C_GREEN" "$C_RESET"
+    read -r _mode_ans || true
     case "${_mode_ans:-2}" in
       1) MODE="pure" ;;
       2) MODE="tunnel" ;;
@@ -550,7 +572,9 @@ prompt_sub_required() { # $1=变量名 $2=提示（自定义填，回车随机�
   local var="$1" text="$2" val=""
   if [[ -n "${!var:-}" ]]; then return; fi
   if [[ -t 0 ]]; then
-    read -r -p "$text（自定义输入 / 回车随机生成）: " val || true
+    ui_ask "$text"
+    printf ' %s（自定义输入 / 回车随机生成）%s: ' "$C_DIM" "$C_RESET"
+    read -r val || true
   fi
   if [[ -z "$val" ]]; then
     local _chars="abcdefghijklmnopqrstuvwxyz0123456789" _i
@@ -558,7 +582,7 @@ prompt_sub_required() { # $1=变量名 $2=提示（自定义填，回车随机�
     for _i in 1 2 3 4 5 6; do val+="${_chars:RANDOM%36:1}"; done
     # 首字符不能是数字，避免纯数字标签
     [[ "$val" =~ ^[0-9] ]] && val="a${val:1}"
-    echo "  -> 随机前缀: $val"
+    printf '      %s→ 随机前缀: %s%s\n' "$C_GREEN" "$val" "$C_RESET"
   fi
   printf -v "$var" '%s' "$val"
 }
@@ -592,7 +616,9 @@ prompt_port_mix() { # $1=变量名 $2=提示 $3=tcp|both
     local var="$1" text="$2" proto="$3" val=""
     if [[ -n "${!var:-}" ]]; then return; fi
     if [[ -t 0 ]]; then
-      read -r -p "$text（自定义填数字，回车随机分配）: " val || true
+      ui_ask "$text"
+      printf ' %s（自定义填数字 / 回车随机分配）%s: ' "$C_DIM" "$C_RESET"
+      read -r val || true
     fi
     if [[ -n "$val" ]]; then
       printf -v "$var" '%s' "$val"
@@ -604,12 +630,15 @@ prompt_port_mix PANEL_PORT "面板端口" tcp
 prompt_port_mix SUB_PORT "订阅端口" tcp
 prompt_port_mix NODE_PORT "节点端口（XHTTP TCP + Hy2 UDP）" both
 if [[ -z "${NODE_MODE:-}" && -t 0 ]]; then
-  echo "节点模式："
-  echo "  1) 单一 XHTTP+REALITY"
-  echo "  2) 单一 Hysteria2"
-  echo "  3) 全选（XHTTP + Hy2）"
-  echo "  4) 不建节点"
-  read -r -p "输入 1/2/3/4 [3]: " _node_ans || true
+  ui_title "请选择节点模式"
+  ui_opt 1 "单一 XHTTP+REALITY" ""
+  ui_opt 2 "单一 Hysteria2" ""
+  ui_opt 3 "全选（XHTTP + Hy2）" "" "默认" "$C_GREEN"
+  ui_opt 4 "不建节点" ""
+  ui_line
+  ui_ask "输入 1/2/3/4"
+  printf ' %s[3]%s: ' "$C_GREEN" "$C_RESET"
+  read -r _node_ans || true
   case "${_node_ans:-3}" in
     1) NODE_MODE="xhttp" ;;
     2) NODE_MODE="hy2" ;;
@@ -628,13 +657,17 @@ prompt PANEL_USER "面板用户名（自定义输入 / 回车随机生成）" ""
   || die "面板用户名只能是字母、数字、_、.、-"
 if [[ -z "${PANEL_PASS:-}" && -t 0 ]]; then
   while true; do
-    read -r -s -p "面板密码（自定义输入 / 回车随机生成）: " PANEL_PASS || true
+    ui_ask "面板密码"
+    printf ' %s（自定义输入 / 回车随机生成）%s: ' "$C_DIM" "$C_RESET"
+    read -r -s PANEL_PASS || true
     echo
     [[ -z "$PANEL_PASS" ]] && break
-    read -r -s -p "再输一次确认: " _pass2 || true
+    ui_ask "再输一次确认"
+    printf ': '
+    read -r -s _pass2 || true
     echo
     [[ "$PANEL_PASS" == "$_pass2" ]] && break
-    echo "  两次不一致，重新输入"
+    printf '  %s两次不一致，重新输入%s\n' "$C_RED" "$C_RESET"
     PANEL_PASS=""
   done
 fi
@@ -649,25 +682,29 @@ prompt REALITY_DEST "REALITY 目标（域名或 域名:端口）" "aws.amazon.co
 [[ "$REALITY_DEST" == *:* ]] || REALITY_DEST="$REALITY_DEST:443"
 prompt REALITY_SNI "REALITY SNI" "${REALITY_DEST%:*}"
 [[ -n "$REALITY_SNI" ]] || REALITY_SNI="${REALITY_DEST%:*}"
-prompt_yn() { # $1=变量名 $2=提示 $3=y时值 $4=n时值（回车=y）
-  local var="$1" text="$2" yval="$3" nval="$4" val=""
+prompt_yn() { # $1=变量名 $2=标题 $3=y说明 $4=n说明 $5=y时值 $6=n时值（回车=y）
+  local var="$1" text="$2" ytext="$3" ntext="$4" yval="$5" nval="$6" val=""
   if [[ -n "${!var:-}" ]]; then return; fi
   if [[ -t 0 ]]; then
     while true; do
-      read -r -p "$text [Y/n]: " val || true
+      ui_ask "$text"
+      printf '  %s[y]%s %s %s（默认）%s  %s[n]%s %s: ' \
+        "$C_GREEN" "$C_RESET" "$ytext" "$C_GREEN" "$C_RESET" \
+        "$C_YELLOW" "$C_RESET" "$ntext"
+      read -r val || true
       case "${val:-y}" in
         y|Y) printf -v "$var" '%s' "$yval"; return ;;
         n|N) printf -v "$var" '%s' "$nval"; return ;;
-        *) echo "  请输入 y 或 n" ;;
+        *) printf '  %s请输入 y 或 n%s\n' "$C_RED" "$C_RESET" ;;
       esac
     done
   fi
   printf -v "$var" '%s' "$yval"
 }
-prompt_yn WARP_MODE "出口 y=warp-masque / n=直连" "warp-masque" "direct"
-prompt_yn ROUTING_MODE "服务端路由 y=完整写入 / n=不写" "full" "none"
+prompt_yn WARP_MODE "出口" "warp-masque" "直连" "warp-masque" "direct"
+prompt_yn ROUTING_MODE "服务端路由" "完整写入" "不写" "full" "none"
 if [[ -z "${XUI_VERSION:-}" ]]; then
-  prompt_yn _XUI_VER_CHOICE "3x-ui 版本 y=官方最新 / n=本地现有" "latest" "local"
+  prompt_yn _XUI_VER_CHOICE "3x-ui 版本" "官方最新" "本地现有" "latest" "local"
   if [[ "$_XUI_VER_CHOICE" == local ]]; then
     XUI_VERSION="$(curl -fsSL --max-time 15 \
       https://api.github.com/repos/hello-y4/3x-ui-oneclick/releases/latest \
@@ -776,22 +813,21 @@ else
   PANEL_URL_PLAN="https://$PANEL_HOST:$PANEL_PORT/<随机路径>/（公网直连，证书就绪时 HTTPS）"
   SUB_URL_PLAN="https://$SUB_HOST:$SUB_PORT/$SUB_PATH/<subId>（公网直连）"
 fi
+ui_title "搭建计划"
 cat <<EOF
-
-================ 搭建计划 ================
-模式    $([[ "$MODE" == tunnel ]] && echo "2) 3x-ui + Tunnel 版" || echo "1) 纯 3x-ui 版")
-面板    $PANEL_URL_PLAN
-路径    $([[ -n "${BASE_PATH:-}" ]] && echo "/$BASE_PATH/（自定义）" || echo "随机生成")
-订阅    $SUB_URL_PLAN
-节点    $NODE_HOST $([[ "$IP_MODE" == 1 ]] && echo "IP 直连" || echo "灰云直连")，模式 $NODE_MODE（TCP/UDP $NODE_PORT）
-出口    $([[ "$WARP_MODE" == warp-masque ]] && echo "warp-masque（注册 WARP 设备，兜底/STUN 走 WARP）" || echo "VPS 直连")
-路由    $ROUTING_MODE（完整 10 条 + Geodata 每天 04:00 自动更新 + Clash 订阅分流）
-版本    3x-ui $XUI_VERSION（来源 $([[ "$XUI_SOURCE" == mirror ]] && echo "本地仓库" || echo "官方")）
-Tunnel  $([[ "$MODE" == pure ]] && echo "不装" || ([[ -n "${TUNNEL_TOKEN:-}" || -n "${CF_ACCOUNT_ID:-}" ]] && echo "自动安装 cloudflared 服务" || echo "跳过，稍后手动装"))
-证书    $([[ "$IP_MODE" == 1 ]] && echo "LE IP 证书（80 验证，失败回退自签）" || ([[ -n "${CF_API_TOKEN:-}" ]] && echo "acme.sh DNS 验证签通配证书 + 自动建 A 记录" || echo "不自动签发"))
-Tunnel自动化 $([[ "$MODE" == tunnel && -n "${CF_ACCOUNT_ID:-}" ]] && echo "建 Tunnel+路由+CNAME+Access（$ACCESS_EMAIL）" || echo "手动")
-==========================================
+  ${C_BOLD}模式${C_RESET}    $([[ "$MODE" == tunnel ]] && echo "[2] 3x-ui + Tunnel 版" || echo "[1] 纯 3x-ui 版")
+  ${C_BOLD}面板${C_RESET}    $PANEL_URL_PLAN
+  ${C_BOLD}路径${C_RESET}    $([[ -n "${BASE_PATH:-}" ]] && echo "/$BASE_PATH/（自定义）" || echo "随机生成")
+  ${C_BOLD}订阅${C_RESET}    $SUB_URL_PLAN
+  ${C_BOLD}节点${C_RESET}    $NODE_HOST $([[ "$IP_MODE" == 1 ]] && echo "IP 直连" || echo "灰云直连")，模式 $NODE_MODE（TCP/UDP $NODE_PORT）
+  ${C_BOLD}出口${C_RESET}    $([[ "$WARP_MODE" == warp-masque ]] && echo "warp-masque（注册 WARP 设备，兜底/STUN 走 WARP）" || echo "VPS 直连")
+  ${C_BOLD}路由${C_RESET}    $ROUTING_MODE（完整 10 条 + Geodata 每天 04:00 自动更新 + Clash 订阅分流）
+  ${C_BOLD}版本${C_RESET}    3x-ui $XUI_VERSION（来源 $([[ "$XUI_SOURCE" == mirror ]] && echo "本地仓库" || echo "官方")）
+  ${C_BOLD}Tunnel${C_RESET}  $([[ "$MODE" == pure ]] && echo "不装" || ([[ -n "${TUNNEL_TOKEN:-}" || -n "${CF_ACCOUNT_ID:-}" ]] && echo "自动安装 cloudflared 服务" || echo "跳过，稍后手动装"))
+  ${C_BOLD}证书${C_RESET}    $([[ "$IP_MODE" == 1 ]] && echo "LE IP 证书（80 验证，失败回退自签）" || ([[ -n "${CF_API_TOKEN:-}" ]] && echo "acme.sh DNS 验证签通配证书 + 自动建 A 记录" || echo "不自动签发"))
+  ${C_BOLD}Tunnel自动化${C_RESET} $([[ "$MODE" == tunnel && -n "${CF_ACCOUNT_ID:-}" ]] && echo "建 Tunnel+路由+CNAME+Access（$ACCESS_EMAIL）" || echo "手动")
 EOF
+ui_line
 if [[ "$DRY_RUN" == 1 ]]; then
   log "dry-run：未改动系统。正式运行去掉 --dry-run 即可。"
   exit 0
@@ -800,7 +836,9 @@ fi
 
 if [[ "${ASSUME_YES:-0}" != 1 ]]; then
   [[ -t 0 ]] || die "非交互环境请加 ASSUME_YES=1"
-  read -r -p "确认开始？[y/N] " ans
+  ui_ask "确认开始？"
+  printf ' %s[y]%s 开始  %s[N]%s 取消（默认）: ' "$C_GREEN" "$C_RESET" "$C_YELLOW" "$C_RESET"
+  read -r ans
   [[ "$ans" =~ ^[Yy]$ ]] || die "已取消"
 fi
 
