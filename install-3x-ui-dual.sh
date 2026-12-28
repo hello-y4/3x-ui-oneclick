@@ -58,7 +58,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.28.0"
+SCRIPT_VERSION="2.28.1"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -506,9 +506,14 @@ prompt_secret() { # $1=变量名 $2=提示
 
 if [[ -z "${MODE:-}" ]]; then
   if [[ -t 0 ]]; then
-    echo "请选择搭建模式："
-    echo "  1) 纯 3x-ui 版（面板/订阅公网直连）"
-    echo "  2) 3x-ui + Tunnel 版（面板/订阅走 Cloudflare Tunnel）"
+    printf '\n\033[1;36m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m\n'
+    printf '  \033[1m请选择搭建模式\033[0m\n'
+    printf '\033[1;36m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m\n'
+    printf '  \033[1;33m[1]\033[0m \033[1m纯 3x-ui 版\033[0m\n'
+    printf '      面板/订阅公网直连\n\n'
+    printf '  \033[1;32m[2]\033[0m \033[1m3x-ui + Tunnel 版\033[0m \033[1;32m（默认）\033[0m\n'
+    printf '      面板/订阅只走 Cloudflare Tunnel\n'
+    printf '\033[1;36m━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\033[0m\n'
     read -r -p "输入 1 或 2 [2]: " _mode_ans || true
     case "${_mode_ans:-2}" in
       1) MODE="pure" ;;
