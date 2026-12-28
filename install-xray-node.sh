@@ -46,7 +46,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="0.4.3"
+SCRIPT_VERSION="0.4.4"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -886,7 +886,7 @@ NODE_DESC=""
 [[ "$NEED_XHTTP" == 1 ]] && NODE_DESC="XHTTP+REALITY TCP $XHTTP_PORT（目标 $REALITY_DEST，SNI $REALITY_SNI）"
 if [[ "$NEED_HY2" == 1 ]]; then
   [[ -n "$NODE_DESC" ]] && NODE_DESC="$NODE_DESC + "
-  NODE_DESC="${NODE_DESC}Hysteria2 UDP $HY2_PORT（Salamander 混淆$([[ "$HY2_HOPPING" == on ]] && echo "，端口跳跃 $HY2_HOP_RANGE")）"
+  NODE_DESC="${NODE_DESC}Hysteria2 UDP $HY2_PORT（Salamander 混淆$([[ "$HY2_HOPPING" == on ]] && echo "，端口跳跃 $HY2_HOP_RANGE" || true)）"
 fi
 
 ui_title "搭建计划"
