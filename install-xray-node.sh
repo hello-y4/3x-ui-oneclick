@@ -46,7 +46,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="0.4.2"
+SCRIPT_VERSION="0.4.3"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -712,22 +712,45 @@ case "$NODE_MODE" in both|xhttp|hy2) ;; *) die "NODE_MODE 只能是 both/xhttp/h
 NEED_XHTTP=0; [[ "$NODE_MODE" == both || "$NODE_MODE" == xhttp ]] && NEED_XHTTP=1
 NEED_HY2=0; [[ "$NODE_MODE" == both || "$NODE_MODE" == hy2 ]] && NEED_HY2=1
 
-prompt_port() { # $1=变量名 $2=提示 $3=默认值（默认 443）
-  local var="$1" text="$2" def="${3:-443}"
+# 端口占用检测（首次安装时用；重装时端口是自己的服务占着，不检测）
+port_in_use() { # $1=tcp|udp $2=端口
+  [[ -x "$INSTALL_DIR/xray" ]] && return 1
+  command -v python3 >/dev/null || return 1
+  python3 - "$1" "$2" <<'PYEOF' 2>/dev/null
+import socket, sys
+proto, port = sys.argv[1], int(sys.argv[2])
+s = socket.socket(socket.AF_INET, socket.SOCK_STREAM if proto == "tcp" else socket.SOCK_DGRAM)
+try:
+    s.bind(("0.0.0.0", port))
+except OSError:
+    sys.exit(0)
+s.close()
+sys.exit(1)
+PYEOF
+}
+prompt_port() { # $1=变量名 $2=提示 $3=默认值（默认 443） $4=协议 tcp|udp
+  local var="$1" text="$2" def="${3:-443}" proto="${4:-tcp}"
   if [[ -n "${!var:-}" ]]; then return; fi
   while true; do
     prompt "$var" "$text" "$def"
-    [[ "${!var}" =~ ^[0-9]+$ ]] && (( ${!var} >= 1 && ${!var} <= 65535 )) && break
-    printf '  %s端口不合法，重新输入%s\n' "$C_RED" "$C_RESET"
+    if [[ "${!var}" =~ ^[0-9]+$ ]] && (( ${!var} >= 1 && ${!var} <= 65535 )); then
+      if port_in_use "$proto" "${!var}"; then
+        printf '  %s%s %s 已被占用，换一个端口%s\n' "$C_RED" "${proto^^}" "${!var}" "$C_RESET"
+      else
+        break
+      fi
+    else
+      printf '  %s端口不合法，重新输入%s\n' "$C_RED" "$C_RESET"
+    fi
     printf -v "$var" '%s' ""
-    [[ -t 0 ]] || die "$var 不合法"
+    [[ -t 0 ]] || die "$var 不合法或已被占用"
   done
 }
-[[ "$NEED_XHTTP" == 1 ]] && prompt_port XHTTP_PORT "XHTTP 端口（TCP）"
+[[ "$NEED_XHTTP" == 1 ]] && prompt_port XHTTP_PORT "XHTTP 端口（TCP）" 443 tcp
 if [[ "$NEED_HY2" == 1 && "$NEED_XHTTP" == 1 ]]; then
-  prompt_port HY2_PORT "Hy2 端口（UDP，回车与 XHTTP 同端口，填别的就是双端口）" "$XHTTP_PORT"
+  prompt_port HY2_PORT "Hy2 端口（UDP，回车与 XHTTP 同端口，填别的就是双端口）" "$XHTTP_PORT" udp
 elif [[ "$NEED_HY2" == 1 ]]; then
-  prompt_port HY2_PORT "Hy2 端口（UDP）"
+  prompt_port HY2_PORT "Hy2 端口（UDP）" 443 udp
 fi
 if [[ "$NEED_HY2" == 1 ]]; then
   prompt_yn HY2_HOPPING "Hy2 端口跳跃" "开启" "关闭" "on" "off" "n"
@@ -784,13 +807,17 @@ if [[ "$SUB_MODE" == on ]]; then
       else
         while true; do
           SUB_PORT=$(( (RANDOM % 40000) + 20000 ))
-          [[ "$NEED_XHTTP" == 0 || "$SUB_PORT" != "$XHTTP_PORT" ]] && break
+          [[ "$NEED_XHTTP" == 1 && "$SUB_PORT" == "$XHTTP_PORT" ]] && continue
+          port_in_use tcp "$SUB_PORT" && continue
+          break
         done
         printf '      %s→ 随机端口: %s%s\n' "$C_GREEN" "$SUB_PORT" "$C_RESET"
       fi
       if [[ "$SUB_PORT" =~ ^[0-9]+$ ]] && (( SUB_PORT >= 1024 && SUB_PORT <= 65535 )); then
         if [[ "$NEED_XHTTP" == 1 && "$SUB_PORT" == "$XHTTP_PORT" ]]; then
           printf '  %s订阅端口不能和 XHTTP 端口重复（都是 TCP %s），重新输入%s\n' "$C_RED" "$XHTTP_PORT" "$C_RESET"
+        elif port_in_use tcp "$SUB_PORT"; then
+          printf '  %sTCP %s 已被占用，换一个端口%s\n' "$C_RED" "$SUB_PORT" "$C_RESET"
         else
           break
         fi
