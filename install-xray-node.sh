@@ -2,7 +2,7 @@
 # =============================================================================
 # Xray 内核一键节点脚本（无面板版）
 #
-#   节点：XHTTP+REALITY（TCP）+ Hysteria2（UDP，同端口），灰云直连
+#   节点：XHTTP+REALITY（TCP）/ Hysteria2（UDP），可单选或全选，各自端口，灰云直连
 #   出口默认 warp-masque（脚本直连 Cloudflare 注册 WARP 设备，无需面板）；
 #   完整路由 9 条：国内 DNS/HTTPDNS 拦截 -> 私有 IP/广告/BT 拦截 ->
 #   CN 域名/IP 直连 -> STUN/TURN 走 warp-masque -> TCP+UDP 兜底走 warp-masque。
@@ -22,7 +22,9 @@
 # 环境变量：
 #   DOMAIN        根域名（回车/不填 = 用公网 IP 直连，自动申请 IP 证书）
 #   NODE_SUB      节点子域名前缀（回车随机生成）
-#   NODE_PORT     节点端口，默认 443（TCP=XHTTP，UDP=Hy2）
+#   NODE_MODE     both | xhttp | hy2，默认 both（菜单可选单节点）
+#   XHTTP_PORT    XHTTP 端口（TCP），默认 443
+#   HY2_PORT      Hy2 端口（UDP），默认 443
 #   REALITY_DEST  默认 aws.amazon.com:443，只填域名自动补 :443
 #   REALITY_SNI   默认跟随 REALITY_DEST 的域名
 #   WARP_MODE     出口 warp-masque | direct（直连），默认 warp-masque
@@ -37,7 +39,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="0.1.0"
+SCRIPT_VERSION="0.2.0"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -63,6 +65,13 @@ fi
 ui_line()  { printf '%s━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━%s\n' "$C_CYAN" "$C_RESET"; }
 ui_title() { printf '\n'; ui_line; printf '  %s%s%s\n' "$C_BOLD" "$1" "$C_RESET"; ui_line; }
 ui_ask() { printf '  %s›%s %s%s%s' "$C_CYAN" "$C_RESET" "$C_BOLD" "$1" "$C_RESET"; }
+ui_opt() { # $1=编号 $2=标题 $3=说明 $4=徽标(可空) $5=编号颜色(默认黄)
+  printf '  %s[%s]%s %s%s%s' "${5:-$C_YELLOW}" "$1" "$C_RESET" "$C_BOLD" "$2" "$C_RESET"
+  [[ -n "${4:-}" ]] && printf ' %s（%s）%s' "$C_GREEN" "$4" "$C_RESET"
+  printf '\n'
+  if [[ -n "${3:-}" ]]; then printf '      %s%s%s\n' "$C_DIM" "$3" "$C_RESET"; fi
+  return 0
+}
 
 rand_alnum() { # $1=长度（不用 tr|head，避免 pipefail 下 SIGPIPE）
   local chars="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789" out="" i
@@ -152,16 +161,17 @@ build_xray_config() {
     --arg path "/$XHTTP_PATH" --arg host "$NODE_HOST" \
     --arg auth "$HY2_AUTH" --arg obfs "$HY2_OBFS_PASSWORD" \
     --arg cert "$CERT_DIR/fullchain.pem" --arg key "$CERT_DIR/key.pem" \
-    --argjson nodePort "$NODE_PORT" \
+    --argjson xhttpPort "${XHTTP_PORT:-443}" --argjson hy2Port "${HY2_PORT:-443}" \
+    --argjson needXhttp "${NEED_XHTTP:-1}" --argjson needHy2 "${NEED_HY2:-1}" \
     --argjson warpOutbounds "$warp_json" \
     --argjson rules "$(build_routing_rules "$EXIT_TAG")" \
     --argjson geodata "$(build_geodata_config)" \
     --arg routingMode "$ROUTING_MODE" '
   {
     log: {loglevel: "warning"},
-    inbounds: [
-      {
-        tag: "xhttp-in", listen: "0.0.0.0", port: $nodePort, protocol: "vless",
+    inbounds: (
+      (if $needXhttp == 1 then [{
+        tag: "xhttp-in", listen: "0.0.0.0", port: $xhttpPort, protocol: "vless",
         settings: {clients: [{id: $uuid, flow: "", email: "user1"}],
                    decryption: "none", fallbacks: []},
         streamSettings: {
@@ -174,9 +184,9 @@ build_xray_config() {
         sniffing: {enabled: true,
                    destOverride: ["http", "tls", "quic", "fakedns"],
                    metadataOnly: false, routeOnly: false}
-      },
-      {
-        tag: "hy2-in", listen: "0.0.0.0", port: $nodePort, protocol: "hysteria",
+      }] else [] end)
+      + (if $needHy2 == 1 then [{
+        tag: "hy2-in", listen: "0.0.0.0", port: $hy2Port, protocol: "hysteria",
         settings: {version: 2, clients: [{auth: $auth, email: "user1"}]},
         streamSettings: {
           network: "hysteria", security: "tls",
@@ -191,8 +201,8 @@ build_xray_config() {
         sniffing: {enabled: true,
                    destOverride: ["http", "tls", "quic", "fakedns"],
                    metadataOnly: false, routeOnly: false}
-      }
-    ],
+      }] else [] end)
+    ),
     outbounds: (
       [{tag: "direct", protocol: "freedom"},
        {tag: "blocked", protocol: "blackhole"}]
@@ -209,23 +219,24 @@ build_xray_config() {
 
 build_vless_link() {
   printf 'vless://%s@%s:%s?encryption=none&security=reality&sni=%s&fp=chrome&pbk=%s&sid=%s&type=xhttp&path=%%2F%s&mode=auto#xhttp-reality' \
-    "$CLIENT_UUID" "$NODE_HOST" "$NODE_PORT" "$REALITY_SNI" \
+    "$CLIENT_UUID" "$NODE_HOST" "${XHTTP_PORT:-443}" "$REALITY_SNI" \
     "$REALITY_PUBLIC_KEY" "$REALITY_SHORT_ID" "$XHTTP_PATH"
 }
 build_hy2_link() {
   printf 'hy2://%s@%s:%s?obfs=salamander&obfs-password=%s&sni=%s&alpn=h3&insecure=%s#hy2' \
-    "$HY2_AUTH" "$NODE_HOST" "$NODE_PORT" "$HY2_OBFS_PASSWORD" \
+    "$HY2_AUTH" "$NODE_HOST" "${HY2_PORT:-443}" "$HY2_OBFS_PASSWORD" \
     "$NODE_HOST" "${HY2_INSECURE:-0}"
 }
 
 # Clash/Mihomo 完整配置：节点 + 现用分流规则（策略组 include-all 纳入节点）
 build_clash_yaml() {
+  echo "proxies:"
+  if [[ "${NEED_XHTTP:-1}" == 1 ]]; then
   cat <<EOF
-proxies:
   - name: "xhttp-reality"
     type: vless
     server: $NODE_HOST
-    port: $NODE_PORT
+    port: ${XHTTP_PORT:-443}
     uuid: $CLIENT_UUID
     network: xhttp
     tls: true
@@ -238,10 +249,14 @@ proxies:
     xhttp-opts:
       path: /$XHTTP_PATH
       mode: auto
+EOF
+  fi
+  if [[ "${NEED_HY2:-1}" == 1 ]]; then
+  cat <<EOF
   - name: "hy2"
     type: hysteria2
     server: $NODE_HOST
-    port: $NODE_PORT
+    port: ${HY2_PORT:-443}
     password: $HY2_AUTH
     obfs: salamander
     obfs-password: $HY2_OBFS_PASSWORD
@@ -249,8 +264,9 @@ proxies:
     alpn:
       - h3
     skip-cert-verify: $([[ "${HY2_INSECURE:-0}" == 1 ]] && echo true || echo false)
-
 EOF
+  fi
+  echo
   cat <<'YAML'
 # ============================================================
 # Mihomo 规则配置（xray-node 脚本生成，节点在文件开头 proxies）
@@ -472,7 +488,7 @@ YAML
 if [[ "$SELF_TEST" == 1 ]]; then
   command -v jq >/dev/null || die "self-test 需要 jq"
   CLIENT_UUID="00000000-0000-4000-8000-000000000000"
-  NODE_HOST="node.example.com" NODE_PORT=443
+  NODE_HOST="node.example.com" XHTTP_PORT=443 HY2_PORT=8443 NEED_XHTTP=1 NEED_HY2=1
   REALITY_DEST="aws.amazon.com:443" REALITY_SNI="aws.amazon.com"
   REALITY_PRIVATE_KEY="priv" REALITY_PUBLIC_KEY="pub" REALITY_SHORT_ID="abcd1234"
   XHTTP_PATH="testpath" HY2_AUTH="testauth" HY2_OBFS_PASSWORD="testobfs"
@@ -504,6 +520,18 @@ if [[ "$SELF_TEST" == 1 ]]; then
   build_clash_yaml | grep 'name: "xhttp-reality"' >/dev/null
   build_clash_yaml | grep 'type: hysteria2' >/dev/null
   build_clash_yaml | grep 'MATCH,🐟 漏网之鱼' >/dev/null
+  build_clash_yaml | grep 'port: 8443' >/dev/null
+  NEED_HY2=0
+  build_xray_config "" | jq -e '(.inbounds | length) == 1
+    and .inbounds[0].tag == "xhttp-in"' >/dev/null
+  build_clash_yaml | grep 'name: "xhttp-reality"' >/dev/null
+  if build_clash_yaml | grep 'type: hysteria2' >/dev/null; then
+    die "self-test 失败：单 XHTTP 时 Clash 不应有 hy2"
+  fi
+  NEED_XHTTP=0 NEED_HY2=1
+  build_xray_config "" | jq -e '(.inbounds | length) == 1
+    and .inbounds[0].tag == "hy2-in" and .inbounds[0].port == 8443' >/dev/null
+  NEED_XHTTP=1
   bash -n "$0"
   log "self-test 通过：Xray 配置、路由、Geodata、warp-masque 出站、订阅链接、Clash 配置、语法均正常"
   exit 0
@@ -584,23 +612,59 @@ else
   NODE_HOST="$NODE_SUB.$DOMAIN"
 fi
 
-if [[ -z "${NODE_PORT:-}" ]]; then
+if [[ -z "${NODE_MODE:-}" && -t 0 ]]; then
+  ui_title "请选择节点模式"
+  ui_opt 1 "单一 XHTTP+REALITY" "TCP"
+  ui_opt 2 "单一 Hysteria2" "UDP"
+  ui_opt 3 "全选（XHTTP + Hy2）" "" "默认" "$C_GREEN"
+  ui_line
   while true; do
-    prompt NODE_PORT "节点端口（TCP=XHTTP，UDP=Hy2）" "443"
-    [[ "$NODE_PORT" =~ ^[0-9]+$ ]] && (( NODE_PORT >= 1 && NODE_PORT <= 65535 )) && break
-    printf '  %s端口不合法，重新输入%s\n' "$C_RED" "$C_RESET"
-    NODE_PORT=""
-    [[ -t 0 ]] || die "NODE_PORT 不合法"
+    ui_ask "输入 1/2/3"
+    printf ' %s[3]%s: ' "$C_GREEN" "$C_RESET"
+    read -r _node_ans || true
+    case "${_node_ans:-3}" in
+      1) NODE_MODE="xhttp"; break ;;
+      2) NODE_MODE="hy2"; break ;;
+      3) NODE_MODE="both"; break ;;
+      *) printf '  %s只能选 1/2/3，重新输入%s\n' "$C_RED" "$C_RESET" ;;
+    esac
   done
 fi
-prompt REALITY_DEST "REALITY 目标（域名或 域名:端口）" "aws.amazon.com:443"
-[[ "$REALITY_DEST" == *:* ]] || REALITY_DEST="$REALITY_DEST:443"
-prompt REALITY_SNI "REALITY SNI" "${REALITY_DEST%:*}"
-[[ -n "$REALITY_SNI" ]] || REALITY_SNI="${REALITY_DEST%:*}"
+NODE_MODE="${NODE_MODE:-both}"
+case "$NODE_MODE" in both|xhttp|hy2) ;; *) die "NODE_MODE 只能是 both/xhttp/hy2" ;; esac
+NEED_XHTTP=0; [[ "$NODE_MODE" == both || "$NODE_MODE" == xhttp ]] && NEED_XHTTP=1
+NEED_HY2=0; [[ "$NODE_MODE" == both || "$NODE_MODE" == hy2 ]] && NEED_HY2=1
+
+prompt_port() { # $1=变量名 $2=提示
+  local var="$1" text="$2"
+  if [[ -n "${!var:-}" ]]; then return; fi
+  while true; do
+    prompt "$var" "$text" "443"
+    [[ "${!var}" =~ ^[0-9]+$ ]] && (( ${!var} >= 1 && ${!var} <= 65535 )) && break
+    printf '  %s端口不合法，重新输入%s\n' "$C_RED" "$C_RESET"
+    printf -v "$var" '%s' ""
+    [[ -t 0 ]] || die "$var 不合法"
+  done
+}
+[[ "$NEED_XHTTP" == 1 ]] && prompt_port XHTTP_PORT "XHTTP 端口（TCP）"
+[[ "$NEED_HY2" == 1 ]] && prompt_port HY2_PORT "Hy2 端口（UDP）"
+XHTTP_PORT="${XHTTP_PORT:-443}"
+HY2_PORT="${HY2_PORT:-443}"
+if [[ "$NEED_XHTTP" == 1 ]]; then
+  prompt REALITY_DEST "REALITY 目标（域名或 域名:端口）" "aws.amazon.com:443"
+  [[ "$REALITY_DEST" == *:* ]] || REALITY_DEST="$REALITY_DEST:443"
+  prompt REALITY_SNI "REALITY SNI" "${REALITY_DEST%:*}"
+  [[ -n "$REALITY_SNI" ]] || REALITY_SNI="${REALITY_DEST%:*}"
+else
+  REALITY_DEST="${REALITY_DEST:-aws.amazon.com:443}"
+  REALITY_SNI="${REALITY_SNI:-aws.amazon.com}"
+fi
 prompt_yn WARP_MODE "出口" "warp-masque" "直连" "warp-masque" "direct"
 prompt_yn ROUTING_MODE "服务端路由" "完整写入" "不写" "full" "none"
 XRAY_VERSION="${XRAY_VERSION:-latest}"
-[[ "$IP_MODE" == 1 ]] || prompt ACME_EMAIL "acme.sh 邮箱" "admin@$DOMAIN"
+if [[ "$IP_MODE" == 0 && "$NEED_HY2" == 1 ]]; then
+  prompt ACME_EMAIL "acme.sh 邮箱" "admin@$DOMAIN"
+fi
 [[ "$IP_MODE" == 1 ]] || prompt_secret CF_API_TOKEN "Cloudflare API token（Zone Read + DNS Edit）"
 
 case "$WARP_MODE" in
@@ -611,17 +675,25 @@ esac
 case "$ROUTING_MODE" in full|none) ;; *) die "ROUTING_MODE 只能是 full/none" ;; esac
 [[ "$XRAY_VERSION" == latest || "$XRAY_VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] \
   || die "XRAY_VERSION 格式应为 latest 或 vX.Y.Z"
-[[ "$NODE_PORT" =~ ^[0-9]+$ ]] && (( NODE_PORT >= 1 && NODE_PORT <= 65535 )) \
-  || die "节点端口不合法: $NODE_PORT"
+for _p in "$XHTTP_PORT" "$HY2_PORT"; do
+  [[ "$_p" =~ ^[0-9]+$ ]] && (( _p >= 1 && _p <= 65535 )) \
+    || die "节点端口不合法: $_p"
+done
+NODE_DESC=""
+[[ "$NEED_XHTTP" == 1 ]] && NODE_DESC="XHTTP+REALITY TCP $XHTTP_PORT（目标 $REALITY_DEST，SNI $REALITY_SNI）"
+if [[ "$NEED_HY2" == 1 ]]; then
+  [[ -n "$NODE_DESC" ]] && NODE_DESC="$NODE_DESC + "
+  NODE_DESC="${NODE_DESC}Hysteria2 UDP $HY2_PORT（Salamander 混淆）"
+fi
 
 ui_title "搭建计划"
 cat <<EOF
-  ${C_BOLD}节点${C_RESET}    $NODE_HOST（$([[ "$IP_MODE" == 1 ]] && echo "IP 直连" || echo "灰云直连")，TCP/UDP $NODE_PORT）
-  ${C_BOLD}协议${C_RESET}    XHTTP+REALITY（目标 $REALITY_DEST，SNI $REALITY_SNI）+ Hysteria2（Salamander 混淆）
+  ${C_BOLD}节点${C_RESET}    $NODE_HOST（$([[ "$IP_MODE" == 1 ]] && echo "IP 直连" || echo "灰云直连")）
+  ${C_BOLD}协议${C_RESET}    $NODE_DESC
   ${C_BOLD}出口${C_RESET}    $([[ "$WARP_MODE" == warp-masque ]] && echo "warp-masque（注册 WARP 设备，兜底/STUN 走 WARP）" || echo "VPS 直连")
   ${C_BOLD}路由${C_RESET}    $ROUTING_MODE（完整 9 条 + Geodata 每天 04:00 自动更新）
   ${C_BOLD}版本${C_RESET}    Xray-core $XRAY_VERSION（官方）
-  ${C_BOLD}证书${C_RESET}    $([[ "$IP_MODE" == 1 ]] && echo "LE IP 证书（80 验证，失败回退自签）" || ([[ -n "${CF_API_TOKEN:-}" ]] && echo "acme.sh DNS 验证 + 自动建灰云 A 记录" || echo "acme.sh 80 端口验证（域名需先指向本机）"))
+  ${C_BOLD}证书${C_RESET}    $([[ "$NEED_HY2" == 0 ]] && echo "不需要（单 XHTTP+REALITY）" || ([[ "$IP_MODE" == 1 ]] && echo "LE IP 证书（80 验证，失败回退自签）" || ([[ -n "${CF_API_TOKEN:-}" ]] && echo "acme.sh DNS 验证 + 自动建灰云 A 记录" || echo "acme.sh 80 端口验证（域名需先指向本机）")))
   ${C_BOLD}订阅${C_RESET}    装完打印 v2rayN 链接 + Clash 配置文件（无面板、无订阅服务）
 EOF
 ui_line
@@ -657,8 +729,8 @@ port_busy() { # $1=tcp|udp $2=端口
 }
 if [[ "$EXISTING" == 0 ]]; then
   command -v ss >/dev/null || apt-get install -y iproute2 >/dev/null
-  port_busy tcp "$NODE_PORT" && die "TCP $NODE_PORT 已被占用"
-  port_busy udp "$NODE_PORT" && die "UDP $NODE_PORT 已被占用"
+  if [[ "$NEED_XHTTP" == 1 ]] && port_busy tcp "$XHTTP_PORT"; then die "TCP $XHTTP_PORT 已被占用"; fi
+  if [[ "$NEED_HY2" == 1 ]] && port_busy udp "$HY2_PORT"; then die "UDP $HY2_PORT 已被占用"; fi
 fi
 
 TMPDIR_WORK="$(mktemp -d)"
@@ -724,7 +796,9 @@ install_acme() {
   fi
   /root/.acme.sh/acme.sh --set-default-ca --server letsencrypt >/dev/null 2>&1 || true
 }
-if [[ "$IP_MODE" == 1 ]]; then
+if [[ "$NEED_HY2" == 0 ]]; then
+  log "单 XHTTP+REALITY，不需要证书，跳过签发"
+elif [[ "$IP_MODE" == 1 ]]; then
   _ip_cert_ok=0
   log "申请 Lets Encrypt IP 证书（$PUBLIC_IP，shortlived 约 6 天，80 端口验证）"
   install_acme || true
@@ -773,8 +847,10 @@ else
     --reloadcmd "systemctl restart xray-node || true" \
   || die "证书安装失败"
 fi
-chmod 600 "$CERT_DIR/key.pem"
-chmod 644 "$CERT_DIR/fullchain.pem"
+if [[ "$NEED_HY2" == 1 ]]; then
+  chmod 600 "$CERT_DIR/key.pem"
+  chmod 644 "$CERT_DIR/fullchain.pem"
+fi
 
 # ---------- 安装 Xray-core（官方 release） ----------
 if [[ "$XRAY_VERSION" == latest ]]; then
@@ -939,17 +1015,41 @@ if ! systemctl is-active --quiet xray-node; then
   journalctl -u xray-node -n 30 --no-pager >&2 || true
   die "xray-node 启动失败，查上方日志"
 fi
-log "xray-node 已启动（TCP/UDP $NODE_PORT）"
+log "xray-node 已启动（$NODE_DESC）"
 
 # 本机防火墙（ufw 在用才开；云安全组仍需手动放行）
 if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
-  ufw allow "$NODE_PORT/tcp" >/dev/null && ufw allow "$NODE_PORT/udp" >/dev/null \
-    && log "ufw 已放行 $NODE_PORT TCP+UDP"
+  [[ "$NEED_XHTTP" == 1 ]] && ufw allow "$XHTTP_PORT/tcp" >/dev/null
+  [[ "$NEED_HY2" == 1 ]] && ufw allow "$HY2_PORT/udp" >/dev/null
+  log "ufw 已放行节点端口"
 fi
 
 # ---------- 汇总与订阅打印 ----------
-VLESS_LINK="$(build_vless_link)"
-HY2_LINK="$(build_hy2_link)"
+VLESS_LINK=""; HY2_LINK=""; LINKS_BLOCK=""
+if [[ "$NEED_XHTTP" == 1 ]]; then
+  VLESS_LINK="$(build_vless_link)"
+  LINKS_BLOCK="$VLESS_LINK"
+fi
+if [[ "$NEED_HY2" == 1 ]]; then
+  HY2_LINK="$(build_hy2_link)"
+  [[ -n "$LINKS_BLOCK" ]] && LINKS_BLOCK="$LINKS_BLOCK
+"
+  LINKS_BLOCK="${LINKS_BLOCK}$HY2_LINK"
+fi
+XHTTP_SUMMARY=""; HY2_SUMMARY=""
+if [[ "$NEED_XHTTP" == 1 ]]; then
+  XHTTP_SUMMARY="客户端 UUID: $CLIENT_UUID
+REALITY dest/SNI: $REALITY_DEST / $REALITY_SNI
+REALITY 公钥: $REALITY_PUBLIC_KEY
+REALITY shortId: $REALITY_SHORT_ID
+XHTTP 路径: /$XHTTP_PATH
+"
+fi
+if [[ "$NEED_HY2" == 1 ]]; then
+  HY2_SUMMARY="Hy2 密码:   $HY2_AUTH
+Hy2 混淆密码: $HY2_OBFS_PASSWORD
+"
+fi
 build_clash_yaml >"$CLASH_FILE"
 chmod 600 "$CLASH_FILE"
 umask 077
@@ -957,35 +1057,32 @@ cat >"$SUMMARY" <<EOF
 Xray 节点汇总（$(date '+%F %T')，脚本 v$SCRIPT_VERSION，无面板）
 Xray 版本:  $XRAY_VERSION
 节点域名:   $NODE_HOST（$([[ "$IP_MODE" == 1 ]] && echo "IP 直连" || echo "灰云 A -> $PUBLIC_IP")）
-节点端口:   $NODE_PORT（TCP=XHTTP+REALITY，UDP=Hysteria2）
+节点模式:   $NODE_MODE（$NODE_DESC）
 出口:       $EXIT_TAG（WARP_MODE=$WARP_MODE）${WARP_FAIL:+ 失败原因: $WARP_FAIL}
 路由:       $ROUTING_MODE（完整 9 条，Geodata 每天 04:00 从 Loyalsoldier 自动更新）
-客户端 UUID: $CLIENT_UUID
-REALITY dest/SNI: $REALITY_DEST / $REALITY_SNI
-REALITY 公钥: $REALITY_PUBLIC_KEY
-REALITY shortId: $REALITY_SHORT_ID
-XHTTP 路径: /$XHTTP_PATH
-Hy2 密码:   $HY2_AUTH
-Hy2 混淆密码: $HY2_OBFS_PASSWORD
-配置文件:   $CONFIG_DIR/config.json
+${XHTTP_SUMMARY}${HY2_SUMMARY}配置文件:   $CONFIG_DIR/config.json
 Clash 配置: $CLASH_FILE
 服务:       systemctl status xray-node
 
-v2rayN 订阅（两条链接）:
-$VLESS_LINK
-$HY2_LINK
+v2rayN 订阅:
+$LINKS_BLOCK
 EOF
 chmod 600 "$SUMMARY"
 
 ui_title "完成：订阅"
 cat <<EOF
-  ${C_BOLD}v2rayN${C_RESET}（复制两条导入）:
-  $VLESS_LINK
-  $HY2_LINK
+  ${C_BOLD}v2rayN${C_RESET}（复制导入）:
+$(printf '%s\n' "$LINKS_BLOCK" | sed 's/^/  /')
 
   ${C_BOLD}Clash/Mihomo${C_RESET}: 完整配置已写 $CLASH_FILE（含节点与分流规则）
   ${C_BOLD}汇总${C_RESET}: $SUMMARY
   ${C_BOLD}出口${C_RESET}: $EXIT_TAG${WARP_FAIL:+（$WARP_FAIL）}
 EOF
 ui_line
-warn "云安全组记得放行 $NODE_PORT 的 TCP 和 UDP；节点域名保持灰云（DNS only）"
+_fw_hint=""
+[[ "$NEED_XHTTP" == 1 ]] && _fw_hint="TCP $XHTTP_PORT"
+if [[ "$NEED_HY2" == 1 ]]; then
+  [[ -n "$_fw_hint" ]] && _fw_hint="$_fw_hint 和 "
+  _fw_hint="${_fw_hint}UDP $HY2_PORT"
+fi
+warn "云安全组记得放行 $_fw_hint；节点域名保持灰云（DNS only）"
