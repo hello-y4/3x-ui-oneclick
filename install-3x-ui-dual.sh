@@ -58,7 +58,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.29.1"
+SCRIPT_VERSION="2.29.2"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -1022,6 +1022,12 @@ if [[ "$IP_MODE" == 1 ]]; then
     else
       curl -fsSL https://get.acme.sh | sh || true
     fi
+  fi
+  # 清掉旧版本存下的 admin@IP 无效邮箱（LE invalidContact）
+  if [[ -d /root/.acme.sh ]]; then
+    grep -rlE "ACCOUNT_EMAIL=.*@[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+" \
+      /root/.acme.sh --include="account.conf" 2>/dev/null \
+      | while read -r _ac; do sed -i "/^ACCOUNT_EMAIL=/d" "$_ac"; done || true
   fi
   if [[ -x /root/.acme.sh/acme.sh ]]; then
     /root/.acme.sh/acme.sh --set-default-ca --server letsencrypt >/dev/null 2>&1 || true
