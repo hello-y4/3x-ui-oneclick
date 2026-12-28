@@ -24,7 +24,7 @@
 #   NODE_SUB      节点子域名前缀（回车随机生成）
 #   NODE_MODE     both | xhttp | hy2，默认 both（菜单可选单节点）
 #   XHTTP_PORT    XHTTP 端口（TCP），默认 443
-#   HY2_PORT      Hy2 端口（UDP），默认 443
+#   HY2_PORT      Hy2 端口（UDP），默认与 XHTTP 同端口；填别的就是双端口
 #   REALITY_DEST  默认 aws.amazon.com:443，只填域名自动补 :443
 #   REALITY_SNI   默认跟随 REALITY_DEST 的域名
 #   WARP_MODE     出口 warp-masque | direct（直连），默认 warp-masque
@@ -39,7 +39,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="0.2.0"
+SCRIPT_VERSION="0.2.1"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -635,11 +635,11 @@ case "$NODE_MODE" in both|xhttp|hy2) ;; *) die "NODE_MODE 只能是 both/xhttp/h
 NEED_XHTTP=0; [[ "$NODE_MODE" == both || "$NODE_MODE" == xhttp ]] && NEED_XHTTP=1
 NEED_HY2=0; [[ "$NODE_MODE" == both || "$NODE_MODE" == hy2 ]] && NEED_HY2=1
 
-prompt_port() { # $1=变量名 $2=提示
-  local var="$1" text="$2"
+prompt_port() { # $1=变量名 $2=提示 $3=默认值（默认 443）
+  local var="$1" text="$2" def="${3:-443}"
   if [[ -n "${!var:-}" ]]; then return; fi
   while true; do
-    prompt "$var" "$text" "443"
+    prompt "$var" "$text" "$def"
     [[ "${!var}" =~ ^[0-9]+$ ]] && (( ${!var} >= 1 && ${!var} <= 65535 )) && break
     printf '  %s端口不合法，重新输入%s\n' "$C_RED" "$C_RESET"
     printf -v "$var" '%s' ""
@@ -647,7 +647,11 @@ prompt_port() { # $1=变量名 $2=提示
   done
 }
 [[ "$NEED_XHTTP" == 1 ]] && prompt_port XHTTP_PORT "XHTTP 端口（TCP）"
-[[ "$NEED_HY2" == 1 ]] && prompt_port HY2_PORT "Hy2 端口（UDP）"
+if [[ "$NEED_HY2" == 1 && "$NEED_XHTTP" == 1 ]]; then
+  prompt_port HY2_PORT "Hy2 端口（UDP，回车与 XHTTP 同端口，填别的就是双端口）" "$XHTTP_PORT"
+elif [[ "$NEED_HY2" == 1 ]]; then
+  prompt_port HY2_PORT "Hy2 端口（UDP）"
+fi
 XHTTP_PORT="${XHTTP_PORT:-443}"
 HY2_PORT="${HY2_PORT:-443}"
 if [[ "$NEED_XHTTP" == 1 ]]; then
