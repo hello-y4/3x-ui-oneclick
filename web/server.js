@@ -230,7 +230,7 @@ const handler = (req, res) => {
   if (req.method === "GET" && url.pathname === "/api/status") {
     return json(res, 200, { setup: SETUP_REQUIRED, auth: !!PASSWORD_HASH });
   }
-  if (req.method === "POST" && url.pathname === "/api/setup") {
+  if (req.method === "POST" && url.pathname === "/api/admin/setup") {
     if (!SETUP_REQUIRED) return json(res, 400, { error: "已设置过" });
     let body = "";
     req.on("data", (d) => { body += d; if (body.length > 10000) req.destroy(); });
@@ -243,7 +243,7 @@ const handler = (req, res) => {
     });
     return;
   }
-  if (req.method === "POST" && url.pathname === "/api/login") {
+  if (req.method === "POST" && url.pathname === "/api/admin/login") {
     if (loginLimited(req)) return json(res, 429, { error: "尝试过多，10 分钟后再试" });
     if (authed(req)) {
       const token = crypto.randomBytes(24).toString("hex");
@@ -253,23 +253,23 @@ const handler = (req, res) => {
     loginFailed(req);
     return json(res, 401, { error: "密码不对" });
   }
-  const adminOnly = ["/api/settings", "/api/password", "/api/restart", "/api/jobs", "/api/update", "/api/cert", "/api/info"];
+  const adminOnly = ["/api/admin/settings", "/api/admin/password", "/api/admin/restart", "/api/admin/jobs", "/api/admin/update", "/api/admin/cert", "/api/admin/info"];
   if (adminOnly.includes(url.pathname) && !requireAdmin(req, res)) return;
-  if (req.method === "POST" && url.pathname === "/api/restart") {
+  if (req.method === "POST" && url.pathname === "/api/admin/restart") {
     json(res, 200, { ok: true });
     setTimeout(() => process.exit(0), 300);  // systemd Restart=always 拉起
     return;
   }
-  if (req.method === "GET" && url.pathname === "/api/settings") {
+  if (req.method === "GET" && url.pathname === "/api/admin/settings") {
     return json(res, 200, settings);
   }
-  if (req.method === "POST" && (url.pathname === "/api/settings" || url.pathname === "/api/password")) {
+  if (req.method === "POST" && (url.pathname === "/api/admin/settings" || url.pathname === "/api/admin/password")) {
     let body = "";
     req.on("data", (d) => { body += d; if (body.length > 50000) req.destroy(); });
     req.on("end", () => {
       let cfg;
       try { cfg = JSON.parse(body); } catch { return json(res, 400, { error: "JSON 格式不对" }); }
-      if (url.pathname === "/api/password") {
+      if (url.pathname === "/api/admin/password") {
         const pw = cfg.password || "";
         if (pw.length < 8) return json(res, 400, { error: "密码至少 8 位" });
         savePassword(pw);
@@ -296,7 +296,7 @@ const handler = (req, res) => {
     return;
   }
 
-  if (req.method === "POST" && url.pathname === "/api/update") {
+  if (req.method === "POST" && url.pathname === "/api/admin/update") {
     json(res, 200, { ok: true, log: "更新中，完成后自动重启" });
     const { exec } = require("child_process");
     exec("git -C " + path.join(__dirname, "..") + " fetch origin && git -C " + path.join(__dirname, "..") + " reset --hard origin/main && npm install --omit=dev",
@@ -305,7 +305,7 @@ const handler = (req, res) => {
       });
     return;
   }
-  if (req.method === "POST" && url.pathname === "/api/cert") {
+  if (req.method === "POST" && url.pathname === "/api/admin/cert") {
     let body = "";
     req.on("data", (d) => { body += d; if (body.length > 10000) req.destroy(); });
     req.on("end", () => {
@@ -335,7 +335,7 @@ const handler = (req, res) => {
     });
     return;
   }
-  if (req.method === "GET" && url.pathname === "/api/info") {
+  if (req.method === "GET" && url.pathname === "/api/admin/info") {
     let cert = null;
     try {
       const x = new crypto.X509Certificate(fs.readFileSync(CERT_FILE));
@@ -390,12 +390,12 @@ const handler = (req, res) => {
     });
     return;
   }
-  if (req.method === "DELETE" && url.pathname === "/api/jobs") {
+  if (req.method === "DELETE" && url.pathname === "/api/admin/jobs") {
     for (const [id, j] of jobs) if (j.status !== "running") jobs.delete(id);
     try { fs.unlinkSync(JOBS_FILE); } catch {}
     return json(res, 200, { ok: true });
   }
-  if (req.method === "GET" && url.pathname === "/api/jobs") {
+  if (req.method === "GET" && url.pathname === "/api/admin/jobs") {
     return json(res, 200, [...jobs.values()].map((j) => ({
       id: j.id, host: j.host, status: j.status, log: j.log,
     })).reverse());

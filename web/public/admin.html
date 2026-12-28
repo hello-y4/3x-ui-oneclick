@@ -83,19 +83,19 @@ try{const sess=JSON.parse(localStorage.admin_session||"{}");
 const FIELDS=[];
 async function loadInfo(){
   try{
-    const j=await (await fetch("/api/info",{headers:{"x-admin-token":token}})).json();
+    const j=await (await fetch("/api/admin/info",{headers:{"x-admin-token":token}})).json();
     $("cert_expiry").textContent=j.cert?"（证书到期 "+new Date(j.cert.validTo).toLocaleString("zh-CN",{timeZone:"Asia/Shanghai",hour12:false})+"）":"（无证书）";$("info").textContent=
       (j.certState&&j.certState.status!=="idle"?" · 证书申请 "+j.certState.status:"");
   }catch{}
 }
 async function enter(){ loadInfo();
   $("login").style.display="none";$("app").style.display="block";
-  const st=await (await fetch("/api/settings",{headers:{"x-admin-token":token}})).json();
+  const st=await (await fetch("/api/admin/settings",{headers:{"x-admin-token":token}})).json();
   $("scriptUrl").value=st.scriptUrl||"";$("allowedOrigin").value=st.allowedOrigin||"";$("saveLogs").checked=!!st.saveLogs;$("port").value=st.port||"";
   for(const k of FIELDS) if(st.defaults&&st.defaults[k]) $(k).value=st.defaults[k];
 }
 async function tryLogin(pw){
-  const r=await fetch("/api/login",{method:"POST",headers:{"x-admin-token":pw}});
+  const r=await fetch("/api/admin/login",{method:"POST",headers:{"x-admin-token":pw}});
   if(r.ok){const j=await r.json().catch(()=>({}));
     token=j.session||pw;
     localStorage.admin_session=JSON.stringify({t:token,at:Date.now()});
@@ -114,7 +114,7 @@ $("login_pass").onkeydown=e=>{if(e.key==="Enter")$("login_btn").click();};
     $("login_btn").onclick=async()=>{
       const pw=$("login_pass").value;
       if(pw.length<8){$("login_err").textContent="密码至少 8 位";return;}
-      const r=await fetch("/api/setup",{method:"POST",
+      const r=await fetch("/api/admin/setup",{method:"POST",
         headers:{"Content-Type":"application/json"},body:JSON.stringify({password:pw})});
       if(r.ok){token=pw;enter();}
       else $("login_err").textContent="设置失败";
@@ -126,13 +126,13 @@ $("login_pass").onkeydown=e=>{if(e.key==="Enter")$("login_btn").click();};
 $("save").onclick=async()=>{
   const defaults={};
   for(const k of FIELDS) if($(k).value) defaults[k]=$(k).value;
-  const r=await fetch("/api/settings",{method:"POST",
+  const r=await fetch("/api/admin/settings",{method:"POST",
     headers:{"Content-Type":"application/json","x-admin-token":token},
     body:JSON.stringify({scriptUrl:$("scriptUrl").value,allowedOrigin:$("allowedOrigin").value,saveLogs:$("saveLogs").checked,port:$("port").value,defaults})});
   $("logs").textContent=r.ok?"已保存":"保存失败";
 };
 async function setPass(pw){
-  const r=await fetch("/api/password",{method:"POST",
+  const r=await fetch("/api/admin/password",{method:"POST",
     headers:{"Content-Type":"application/json","x-admin-token":token},
     body:JSON.stringify({password:pw})});
   const j=await r.json().catch(()=>({}));
@@ -145,12 +145,12 @@ $("save_port").onclick=async()=>{
   if(!confirm("端口改为 "+port+"，保存并重启服务？"))return;
   const defaults={};
   for(const k of FIELDS) if($(k).value) defaults[k]=$(k).value;
-  const r=await fetch("/api/settings",{method:"POST",
+  const r=await fetch("/api/admin/settings",{method:"POST",
     headers:{"Content-Type":"application/json","x-admin-token":token},
     body:JSON.stringify({scriptUrl:$("scriptUrl").value,allowedOrigin:$("allowedOrigin").value,saveLogs:$("saveLogs").checked,port,defaults})});
   if(!r.ok){$("logs").textContent="保存失败";return;}
   $("logs").textContent="已保存，重启中…新端口 "+port;
-  await fetch("/api/restart",{method:"POST",headers:{"x-admin-token":token}});
+  await fetch("/api/admin/restart",{method:"POST",headers:{"x-admin-token":token}});
 };
 $("save_pass").onclick=()=>{
   if($("new_pass").value.length<8){$("logs").textContent="密码至少 8 位";return;}
@@ -158,14 +158,14 @@ $("save_pass").onclick=()=>{
   setPass($("new_pass").value);
 };
 $("cert_btn").onclick=async()=>{
-  const r=await fetch("/api/cert",{method:"POST",
+  const r=await fetch("/api/admin/cert",{method:"POST",
     headers:{"Content-Type":"application/json","x-admin-token":token},
     body:JSON.stringify({domain:$("cert_domain").value,cfToken:$("cert_token").value})});
   const j=await r.json().catch(()=>({}));
   
   $("logs").textContent="证书申请中…";
   const timer=setInterval(async()=>{
-    const info=await (await fetch("/api/info",{headers:{"x-admin-token":token}})).json().catch(()=>({}));
+    const info=await (await fetch("/api/admin/info",{headers:{"x-admin-token":token}})).json().catch(()=>({}));
     if(info.certState&&info.certState.status!=="running"){
       clearInterval(timer);loadInfo();
       $("logs").textContent="证书申请 "+info.certState.status+"\n"+(info.certState.log||"");
@@ -175,7 +175,7 @@ $("cert_btn").onclick=async()=>{
   $("logs").textContent=j.log||j.error||"";
 };
 $("load_logs").onclick=async()=>{
-  const r=await fetch("/api/jobs",{headers:{"x-admin-token":token}});
+  const r=await fetch("/api/admin/jobs",{headers:{"x-admin-token":token}});
   const list=await r.json().catch(()=>[]);
   $("logs").textContent=list.length
     ? list.map(j=>"== "+j.host+" ["+j.status+"] ==\n"+j.log).join("\n")
@@ -183,7 +183,7 @@ $("load_logs").onclick=async()=>{
   $("logs").scrollTop=$("logs").scrollHeight;
 };
 $("clear_logs").onclick=async()=>{
-  await fetch("/api/jobs",{method:"DELETE",headers:{"x-admin-token":token}});
+  await fetch("/api/admin/jobs",{method:"DELETE",headers:{"x-admin-token":token}});
   $("logs").textContent="已清除";
 };
 $("copy_logs").onclick=async()=>{
@@ -192,11 +192,11 @@ $("copy_logs").onclick=async()=>{
 };
 $("restart").onclick=async()=>{
   $("logs").textContent="重启中，几秒后刷新";
-  try{await fetch("/api/restart",{method:"POST",headers:{"x-admin-token":token}});}catch{}
+  try{await fetch("/api/admin/restart",{method:"POST",headers:{"x-admin-token":token}});}catch{}
 };
 $("update").onclick=async()=>{
   if($("logs"))$("logs").textContent="更新中…";
-  const r=await fetch("/api/update",{method:"POST",headers:{"x-admin-token":token}});
+  const r=await fetch("/api/admin/update",{method:"POST",headers:{"x-admin-token":token}});
   const j=await r.json().catch(()=>({}));
   if($("logs"))$("logs").textContent=j.ok?"更新中…":("更新失败: "+(j.log||j.error||r.status));
   if(j.ok){let n=0;const iv=setInterval(async()=>{n++;
