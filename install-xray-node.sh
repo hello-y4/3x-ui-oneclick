@@ -26,6 +26,8 @@
 #   NODE_MODE     both | xhttp | hy2，默认 both（菜单可选单节点）
 #   XHTTP_PORT    XHTTP 端口（TCP），默认 443
 #   HY2_PORT      Hy2 端口（UDP），默认与 XHTTP 同端口；填别的就是双端口
+#   HY2_HOPPING   Hy2 端口跳跃 on | off，默认 off
+#   HY2_HOP_RANGE 跳跃端口段，默认 20000-30000（不能包含 HY2_PORT）
 #   REALITY_SNI   只填 SNI 域名，目标自动识别为 域名:443（填 域名:端口 可改目标端口）
 #   REALITY_DEST  可选，预设目标 域名:端口（给了就不再问 SNI）
 #   WARP_MODE     出口 warp-masque | direct（直连），默认 warp-masque
@@ -44,7 +46,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="0.3.2"
+SCRIPT_VERSION="0.4.0"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -228,9 +230,11 @@ build_vless_link() {
     "$REALITY_PUBLIC_KEY" "$REALITY_SHORT_ID" "$XHTTP_PATH"
 }
 build_hy2_link() {
-  printf 'hy2://%s@%s:%s?obfs=salamander&obfs-password=%s&sni=%s&alpn=h3&insecure=%s#hy2' \
+  local mport=""
+  [[ "${HY2_HOPPING:-off}" == on && -n "${HY2_HOP_RANGE:-}" ]] && mport="&mport=$HY2_HOP_RANGE"
+  printf 'hy2://%s@%s:%s?obfs=salamander&obfs-password=%s&sni=%s&alpn=h3&insecure=%s%s#hy2' \
     "$HY2_AUTH" "$NODE_HOST" "${HY2_PORT:-443}" "$HY2_OBFS_PASSWORD" \
-    "$NODE_HOST" "${HY2_INSECURE:-0}"
+    "$NODE_HOST" "${HY2_INSECURE:-0}" "$mport"
 }
 
 # Clash/Mihomo 完整配置：节点 + 现用分流规则（策略组 include-all 纳入节点）
@@ -270,6 +274,9 @@ EOF
       - h3
     skip-cert-verify: $([[ "${HY2_INSECURE:-0}" == 1 ]] && echo true || echo false)
 EOF
+    if [[ "${HY2_HOPPING:-off}" == on && -n "${HY2_HOP_RANGE:-}" ]]; then
+      echo "    ports: \"$HY2_HOP_RANGE\""
+    fi
   fi
   echo
   cat <<'YAML'
@@ -624,24 +631,30 @@ prompt_secret() { # $1=变量名 $2=提示
   fi
   printf -v "$var" '%s' "$val"
 }
-prompt_yn() { # $1=变量名 $2=标题 $3=y说明 $4=n说明 $5=y时值 $6=n时值（回车=y）
-  local var="$1" text="$2" ytext="$3" ntext="$4" yval="$5" nval="$6" val=""
+prompt_yn() { # $1=变量名 $2=标题 $3=y说明 $4=n说明 $5=y时值 $6=n时值 $7=默认 y|n（默认 y）
+  local var="$1" text="$2" ytext="$3" ntext="$4" yval="$5" nval="$6" def="${7:-y}" val=""
   if [[ -n "${!var:-}" ]]; then return; fi
   if [[ -t 0 ]]; then
     while true; do
       ui_ask "$text"
-      printf '  %s[y]%s %s %s（默认）%s  %s[n]%s %s: ' \
-        "$C_GREEN" "$C_RESET" "$ytext" "$C_GREEN" "$C_RESET" \
-        "$C_YELLOW" "$C_RESET" "$ntext"
+      if [[ "$def" == y ]]; then
+        printf '  %s[y]%s %s %s（默认）%s  %s[n]%s %s: ' \
+          "$C_GREEN" "$C_RESET" "$ytext" "$C_GREEN" "$C_RESET" \
+          "$C_YELLOW" "$C_RESET" "$ntext"
+      else
+        printf '  %s[y]%s %s  %s[n]%s %s %s（默认）%s: ' \
+          "$C_GREEN" "$C_RESET" "$ytext" \
+          "$C_YELLOW" "$C_RESET" "$ntext" "$C_GREEN" "$C_RESET"
+      fi
       read -r val || true
-      case "${val:-y}" in
+      case "${val:-$def}" in
         y|Y) printf -v "$var" '%s' "$yval"; return ;;
         n|N) printf -v "$var" '%s' "$nval"; return ;;
         *) printf '  %s请输入 y 或 n%s\n' "$C_RED" "$C_RESET" ;;
       esac
     done
   fi
-  printf -v "$var" '%s' "$yval"
+  if [[ "$def" == y ]]; then printf -v "$var" '%s' "$yval"; else printf -v "$var" '%s' "$nval"; fi
 }
 
 ui_title "Xray 节点搭建（无面板，XHTTP + Hy2）"
@@ -716,6 +729,12 @@ if [[ "$NEED_HY2" == 1 && "$NEED_XHTTP" == 1 ]]; then
 elif [[ "$NEED_HY2" == 1 ]]; then
   prompt_port HY2_PORT "Hy2 端口（UDP）"
 fi
+if [[ "$NEED_HY2" == 1 ]]; then
+  prompt_yn HY2_HOPPING "Hy2 端口跳跃" "开启" "关闭" "on" "off" "n"
+  [[ "$HY2_HOPPING" == on ]] && prompt HY2_HOP_RANGE "跳跃端口段（起始-结束）" "20000-30000"
+else
+  HY2_HOPPING="off"
+fi
 XHTTP_PORT="${XHTTP_PORT:-443}"
 HY2_PORT="${HY2_PORT:-443}"
 if [[ "$NEED_XHTTP" == 1 ]]; then
@@ -789,6 +808,16 @@ case "$WARP_MODE" in
 esac
 case "$ROUTING_MODE" in full|none) ;; *) die "ROUTING_MODE 只能是 full/none" ;; esac
 case "$SUB_MODE" in on|off) ;; *) die "SUB_MODE 只能是 on/off" ;; esac
+case "$HY2_HOPPING" in on|off) ;; *) die "HY2_HOPPING 只能是 on/off" ;; esac
+if [[ "$HY2_HOPPING" == on ]]; then
+  HY2_HOP_RANGE="${HY2_HOP_RANGE:-20000-30000}"
+  [[ "$HY2_HOP_RANGE" =~ ^([0-9]+)-([0-9]+)$ ]] || die "跳跃端口段格式应为 起始-结束，如 20000-30000"
+  _hop_lo="${BASH_REMATCH[1]}"; _hop_hi="${BASH_REMATCH[2]}"
+  (( _hop_lo >= 1024 && _hop_hi <= 65535 && _hop_lo < _hop_hi )) \
+    || die "跳跃端口段不合法: $HY2_HOP_RANGE（1024-65535，起始小于结束）"
+  (( HY2_PORT < _hop_lo || HY2_PORT > _hop_hi )) \
+    || die "跳跃端口段不能包含 Hy2 端口 $HY2_PORT"
+fi
 if [[ "$SUB_MODE" == on ]]; then
   [[ "$SUB_PORT" =~ ^[0-9]+$ ]] && (( SUB_PORT >= 1024 && SUB_PORT <= 65535 )) \
     || die "订阅端口不合法: $SUB_PORT"
@@ -808,7 +837,7 @@ NODE_DESC=""
 [[ "$NEED_XHTTP" == 1 ]] && NODE_DESC="XHTTP+REALITY TCP $XHTTP_PORT（目标 $REALITY_DEST，SNI $REALITY_SNI）"
 if [[ "$NEED_HY2" == 1 ]]; then
   [[ -n "$NODE_DESC" ]] && NODE_DESC="$NODE_DESC + "
-  NODE_DESC="${NODE_DESC}Hysteria2 UDP $HY2_PORT（Salamander 混淆）"
+  NODE_DESC="${NODE_DESC}Hysteria2 UDP $HY2_PORT（Salamander 混淆$([[ "$HY2_HOPPING" == on ]] && echo "，端口跳跃 $HY2_HOP_RANGE")）"
 fi
 
 ui_title "搭建计划"
@@ -1163,11 +1192,59 @@ log "xray-node 已启动（$NODE_DESC）"
 if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
   [[ "$NEED_XHTTP" == 1 ]] && ufw allow "$XHTTP_PORT/tcp" >/dev/null
   [[ "$NEED_HY2" == 1 ]] && ufw allow "$HY2_PORT/udp" >/dev/null
+  [[ "$HY2_HOPPING" == on ]] && ufw allow "${HY2_HOP_RANGE/-/:}/udp" >/dev/null
   [[ "$SUB_MODE" == on ]] && ufw allow "$SUB_PORT/tcp" >/dev/null
   log "ufw 已放行节点端口"
 fi
 
 # ---------- 汇总与订阅打印 ----------
+# ---------- Hy2 端口跳跃（iptables NAT 转发，systemd 持久化） ----------
+cat >"$INSTALL_DIR/hop.sh" <<HOP_EOF
+#!/usr/bin/env bash
+# xray-node Hy2 端口跳跃规则（脚本生成，勿手改）
+set -u
+for IPT in iptables ip6tables; do
+  command -v "\$IPT" >/dev/null || continue
+  "\$IPT" -t nat -D PREROUTING -p udp -j XRAY_NODE_HOP 2>/dev/null || true
+  "\$IPT" -t nat -F XRAY_NODE_HOP 2>/dev/null || true
+  "\$IPT" -t nat -X XRAY_NODE_HOP 2>/dev/null || true
+HOP_EOF
+if [[ "$HY2_HOPPING" == on ]]; then
+  cat >>"$INSTALL_DIR/hop.sh" <<HOP_EOF
+  "\$IPT" -t nat -N XRAY_NODE_HOP
+  "\$IPT" -t nat -A XRAY_NODE_HOP -p udp --dport ${HY2_HOP_RANGE/-/:} -j REDIRECT --to-ports $HY2_PORT
+  "\$IPT" -t nat -A PREROUTING -p udp -j XRAY_NODE_HOP
+HOP_EOF
+fi
+cat >>"$INSTALL_DIR/hop.sh" <<'HOP_EOF'
+done
+exit 0
+HOP_EOF
+chmod 755 "$INSTALL_DIR/hop.sh"
+cat >/etc/systemd/system/xray-node-hop.service <<EOF
+[Unit]
+Description=Xray Node Hy2 Port Hopping Rules
+After=network-pre.target
+Before=xray-node.service
+
+[Service]
+Type=oneshot
+ExecStart=$INSTALL_DIR/hop.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+if [[ "$HY2_HOPPING" == on ]]; then
+  systemctl enable xray-node-hop >/dev/null
+  "$INSTALL_DIR/hop.sh" || die "端口跳跃 iptables 规则写入失败"
+  log "Hy2 端口跳跃已开启：UDP $HY2_HOP_RANGE → $HY2_PORT（重启自动恢复）"
+else
+  "$INSTALL_DIR/hop.sh" || true
+  systemctl disable xray-node-hop >/dev/null 2>&1 || true
+fi
+
 VLESS_LINK=""; HY2_LINK=""; LINKS_BLOCK=""
 if [[ "$NEED_XHTTP" == 1 ]]; then
   VLESS_LINK="$(build_vless_link)"
@@ -1295,5 +1372,6 @@ if [[ "$NEED_HY2" == 1 ]]; then
   [[ -n "$_fw_hint" ]] && _fw_hint="$_fw_hint 和 "
   _fw_hint="${_fw_hint}UDP $HY2_PORT"
 fi
+[[ "$HY2_HOPPING" == on ]] && _fw_hint="$_fw_hint 和跳跃 UDP $HY2_HOP_RANGE"
 [[ "$SUB_MODE" == on ]] && _fw_hint="$_fw_hint 和订阅 TCP $SUB_PORT"
 warn "云安全组记得放行 $_fw_hint；节点域名保持灰云（DNS only）"
