@@ -100,8 +100,8 @@ transform="rotate(-90 38 38)" style="transition:stroke-dashoffset .6s ease"/></s
 <button class="cmdchip" data-cmd="echo net.core.default_qdisc=fq >> /etc/sysctl.conf && echo net.ipv4.tcp_congestion_control=bbr >> /etc/sysctl.conf && sysctl -p && lsmod | grep bbr" style="width:auto;flex:none;padding:6px 10px;font-size:13px;">安装BBR</button>
 <button class="cmdchip" data-cmd="timedatectl set-timezone Asia/Shanghai 2>/dev/null || ln -sf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime; timedatectl set-ntp true 2>/dev/null; date" style="width:auto;flex:none;padding:6px 10px;font-size:13px;">同步上海时区</button>
 <button class="cmdchip" id="swap_add_chip" data-cmd="" style="width:auto;flex:none;padding:6px 10px;font-size:13px;">添加虚拟内存</button>
-<button class="cmdchip" data-cmd="/usr/bin/wget -q https://raw.githubusercontent.com/zhucaidan/swap.sh/main/swap.sh && printf '2\n' | bash swap.sh" style="width:auto;flex:none;padding:6px 10px;font-size:13px;">删除虚拟内存</button>
-<button class="cmdchip" data-cmd="/usr/bin/wget -N --no-check-certificate https://raw.githubusercontent.com/ToyoDAdoubiBackup/doubi/master/ssh_port.sh && chmod +x ssh_port.sh && bash ssh_port.sh" style="width:auto;flex:none;padding:6px 10px;font-size:13px;">SSH端口修改</button>
+<button class="cmdchip" data-cmd="/usr/bin/wget -q -O /tmp/swap.sh https://raw.githubusercontent.com/zhucaidan/swap.sh/main/swap.sh && printf '2\n' | bash /tmp/swap.sh" style="width:auto;flex:none;padding:6px 10px;font-size:13px;">删除虚拟内存</button>
+<button class="cmdchip" data-cmd="/usr/bin/wget -q --no-check-certificate -O /tmp/ssh_port.sh https://raw.githubusercontent.com/ToyoDAdoubiBackup/doubi/master/ssh_port.sh && chmod +x /tmp/ssh_port.sh && bash /tmp/ssh_port.sh" style="width:auto;flex:none;padding:6px 10px;font-size:13px;">SSH端口修改</button>
 <button class="cmdchip" data-cmd="iptables -P INPUT ACCEPT; iptables -P FORWARD ACCEPT; iptables -F; ip6tables -P INPUT ACCEPT 2>/dev/null; ip6tables -F 2>/dev/null; command -v ufw >/dev/null && ufw allow 1:65535/tcp && ufw allow 1:65535/udp; echo 本机防火墙已开放全部端口（云安全组需另开）" style="width:auto;flex:none;padding:6px 10px;font-size:13px;">开放所有端口</button>
 <button class="cmdchip" id="uninstall_chip" data-cmd="" style="width:auto;flex:none;padding:6px 10px;font-size:13px">一键卸载</button>
 </div>
@@ -180,7 +180,7 @@ async function termExec(){
 $("term_send").onclick=termExec;
 document.querySelectorAll(".cmdchip").forEach(b=>b.onclick=()=>{
   if(b.id==="swap_add_chip"){
-    $("term_cmd").value="/usr/bin/wget -q https://raw.githubusercontent.com/zhucaidan/swap.sh/main/swap.sh && MB=$(awk '/MemTotal/{printf \"%d\",int(($2+1048575)/1048576)*2048}' /proc/meminfo) && echo 虚拟内存设为 ${MB}MB && printf '1\n%s\n' \"$MB\" | bash swap.sh";
+    $("term_cmd").value="/usr/bin/wget -q -O /tmp/swap.sh https://raw.githubusercontent.com/zhucaidan/swap.sh/main/swap.sh && MB=$(awk '/MemTotal/{printf \"%d\",int(($2+1048575)/1048576)*2048}' /proc/meminfo) && echo 虚拟内存设为 ${MB}MB && printf '1\n%s\n' \"$MB\" | bash /tmp/swap.sh";
     termExec();return;
   }
   if(b.id==="uninstall_chip"){
