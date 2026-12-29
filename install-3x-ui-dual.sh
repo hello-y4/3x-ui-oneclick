@@ -49,6 +49,10 @@
 #   CF_ACCOUNT_ID   Tunnel 版全自动时填（Account ID）
 #   ACCESS_EMAIL    Access 策略 3x-ui 允许的邮箱（全自动时填）
 #   TUNNEL_NAME     Tunnel 名称，默认 3x-ui-<域名>
+#   本机已有 cloudflared 在跑时复用已有 Tunnel（不新建、不重注册，只把
+#   面板/订阅路由合并进其 ingress 并保留原路由，DNS 指向已有 Tunnel；
+#   REPLACE_TUNNEL=1 则不复用）。复用时写标记 /etc/3x-ui-oneclick/
+#   reused-tunnel，卸载脚本见标记不删 cloudflared。
 #   系统优化（BBR/更新/时区/Swap/防火墙）在独立脚本 vps-optimize.sh
 #   ACME_EMAIL/PUBLIC_IP/RECONFIGURE/REPLACE_TUNNEL/ASSUME_YES
 #
@@ -58,7 +62,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.29.4"
+SCRIPT_VERSION="2.29.5"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -479,6 +483,63 @@ build_warp_outbound() {
       }' "$1"
 }
 
+
+# ---------- 复用已有 Tunnel ----------
+# 面板/订阅两条 ingress 路由
+build_panel_routes_json() {
+  jq -n --arg ph "$PANEL_HOST" --arg sh "$SUB_HOST" \
+    --argjson pp "$PANEL_PORT" --argjson sp "$SUB_PORT" \
+    '[{hostname:$ph, service:("http://localhost:" + ($pp|tostring))},
+      {hostname:$sh, service:("http://localhost:" + ($sp|tostring))}]'
+}
+# 把面板/订阅路由合并进已有 Tunnel 的 ingress（stdin=已有 ingress 数组）：
+# 保留原有路由；删面板/订阅域名旧路由；新路由插在 404 兜底前，没有则补。
+merge_panel_ingress_json() {
+  jq --arg ph "$PANEL_HOST" --arg sh "$SUB_HOST" \
+     --argjson new "$(build_panel_routes_json)" '
+    (if type == "array" then . else [] end) as $old
+    | ([$old[] | select((.hostname // "") == "" and ((.service // "") | startswith("http_status")))] | first // {service:"http_status:404"}) as $catchall
+    | {config:{ingress:(
+        [$old[] | select(
+           (((.hostname // "") == "" and ((.service // "") | startswith("http_status"))) | not)
+           and ((.hostname // "") != $ph and (.hostname // "") != $sh))]
+        + $new + [$catchall])}}'
+}
+# 检测本机是否已有 cloudflared 服务在跑，输出其 Tunnel ID（没有则空）。
+# 依次从环境文件/配置文件/凭据 JSON/token 解码/日志里找 UUID，不打印 token。
+detect_existing_tunnel_id() {
+  systemctl is-active --quiet cloudflared 2>/dev/null || return 0
+  local uuid_re='[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
+  local f id tok
+  for f in /etc/argo-node/cloudflared.env /etc/cloudflared/config.yml \
+           /etc/cloudflared/config.yaml "$HOME/.cloudflared/config.yml" \
+           "$HOME/.cloudflared/config.yaml"; do
+    [[ -r "$f" ]] || continue
+    id="$(grep -oiE "tunnel[[:space:]]*[:=][[:space:]]*$uuid_re" "$f" 2>/dev/null \
+      | grep -oiE "$uuid_re" | head -1 || true)"
+    [[ -n "$id" ]] && { printf '%s' "$id"; return 0; }
+  done
+  for f in /etc/cloudflared/*.json "$HOME"/.cloudflared/*.json; do
+    [[ -r "$f" ]] || continue
+    id="$(grep -oiE "\"TunnelID\"[[:space:]]*:[[:space:]]*\"$uuid_re\"" "$f" 2>/dev/null \
+      | grep -oiE "$uuid_re" | head -1 || true)"
+    [[ -n "$id" ]] && { printf '%s' "$id"; return 0; }
+  done
+  tok="$(grep -rhoE 'TUNNEL_TOKEN=[A-Za-z0-9+/=_-]+' \
+           /etc/argo-node/cloudflared.env /etc/systemd/system/cloudflared.service 2>/dev/null \
+         | head -1 | cut -d= -f2- || true)"
+  if [[ -z "$tok" ]]; then
+    tok="$(systemctl cat cloudflared 2>/dev/null \
+      | grep -oE -- '--token[= ][A-Za-z0-9+/=_-]+' | head -1 | sed 's/^--token[= ]//' || true)"
+  fi
+  if [[ -n "$tok" ]]; then
+    id="$(printf '%s' "$tok" | base64 -d 2>/dev/null | grep -oiE "$uuid_re" | head -1 || true)"
+    [[ -n "$id" ]] && { printf '%s' "$id"; return 0; }
+  fi
+  journalctl -u cloudflared -n 200 --no-pager 2>/dev/null \
+    | grep -oiE "(tunnelID|Tunnel ID)[= :]+$uuid_re" | grep -oiE "$uuid_re" | tail -1 || true
+}
+
 if [[ "$SELF_TEST" == 1 ]]; then
   command -v jq >/dev/null || die "self-test 需要 jq"
   CLIENT_UUID="00000000-0000-4000-8000-000000000000" SUB_ID="testsubid1234567"
@@ -507,8 +568,15 @@ if [[ "$SELF_TEST" == 1 ]]; then
     and .settings.address == "162.159.198.2"
     and .streamSettings.masqueSettings.warp.address[0] == "172.16.0.2/32"' >/dev/null
   rm -f "$_warp_tmp"
+  PANEL_HOST="mb.example.com" SUB_HOST="sub.example.com" PANEL_PORT=22222 SUB_PORT=22221
+  echo '[{"hostname":"old.example.com","service":"http://localhost:8080"},{"hostname":"mb.example.com","service":"http://localhost:9999"},{"service":"http_status:404"}]' \
+    | merge_panel_ingress_json | jq -e '.config.ingress | length == 4
+      and .[0].hostname == "old.example.com"
+      and .[1] == {hostname:"mb.example.com",service:"http://localhost:22222"}
+      and .[2] == {hostname:"sub.example.com",service:"http://localhost:22221"}
+      and .[3].service == "http_status:404"' >/dev/null
   bash -n "$0"
-  log "self-test 通过：入站 JSON、完整路由、Geodata 自动更新、Clash 分流、warp-masque 出站、语法均正常"
+  log "self-test 通过：入站 JSON、完整路由、Geodata 自动更新、Clash 分流、warp-masque 出站、复用 Tunnel 路由合并、语法均正常"
   exit 0
 fi
 
@@ -577,6 +645,13 @@ else
   [[ "$DOMAIN" =~ ^[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]] || die "域名格式不对: $DOMAIN"
 fi
 
+REUSED_TUNNEL=0; EXISTING_TUNNEL_ID=""
+if [[ "$MODE" == tunnel && "${REPLACE_TUNNEL:-0}" != 1 ]]; then
+  EXISTING_TUNNEL_ID="$(detect_existing_tunnel_id)"
+  if [[ -n "$EXISTING_TUNNEL_ID" ]]; then
+    log "检测到本机已有 cloudflared 在跑（Tunnel $EXISTING_TUNNEL_ID）：复用已有 Tunnel，不新建、不重注册，只合并面板/订阅路由"
+  fi
+fi
 prompt_sub_required() { # $1=变量名 $2=提示（自定义填，回车随机）
   local var="$1" text="$2" val=""
   if [[ -n "${!var:-}" ]]; then return; fi
@@ -765,7 +840,11 @@ if [[ -n "${CF_API_TOKEN:-}" ]]; then
     prompt ACCESS_EMAIL "Access 允许的邮箱（回车则 Tunnel/Access 手动）" ""
     if [[ -n "${ACCESS_EMAIL:-}" ]]; then
       [[ "$ACCESS_EMAIL" == *@* ]] || die "ACCESS_EMAIL 格式不对"
-      prompt TUNNEL_NAME "Tunnel 名称" "3x-ui-$DOMAIN"
+      if [[ -n "$EXISTING_TUNNEL_ID" ]]; then
+        TUNNEL_NAME="${TUNNEL_NAME:-3x-ui-$DOMAIN}"
+      else
+        prompt TUNNEL_NAME "Tunnel 名称" "3x-ui-$DOMAIN"
+      fi
     else
       CF_ACCOUNT_ID=""
     fi
@@ -834,7 +913,7 @@ cat <<EOF
   ${C_BOLD}版本${C_RESET}    3x-ui $XUI_VERSION（来源 $([[ "$XUI_SOURCE" == mirror ]] && echo "本地仓库" || echo "官方")）
   ${C_BOLD}Tunnel${C_RESET}  $([[ "$MODE" == pure ]] && echo "不装" || ([[ -n "${TUNNEL_TOKEN:-}" || -n "${CF_ACCOUNT_ID:-}" ]] && echo "自动安装 cloudflared 服务" || echo "跳过，稍后手动装"))
   ${C_BOLD}证书${C_RESET}    $([[ "$IP_MODE" == 1 ]] && echo "LE IP 证书（80 验证，失败回退自签）" || ([[ -n "${CF_API_TOKEN:-}" ]] && echo "acme.sh DNS 验证签通配证书 + 自动建 A 记录" || echo "不自动签发"))
-  ${C_BOLD}Tunnel自动化${C_RESET} $([[ "$MODE" == tunnel && -n "${CF_ACCOUNT_ID:-}" ]] && echo "建 Tunnel+路由+CNAME+Access（$ACCESS_EMAIL）" || echo "手动")
+  ${C_BOLD}Tunnel自动化${C_RESET} $([[ "$MODE" == tunnel && -n "${CF_ACCOUNT_ID:-}" ]] && echo "$([[ -n "$EXISTING_TUNNEL_ID" ]] && echo "复用已有 Tunnel 合并路由+CNAME+Access" || echo "建 Tunnel+路由+CNAME+Access")（$ACCESS_EMAIL）" || echo "手动")
 EOF
 ui_line
 if [[ "$DRY_RUN" == 1 ]]; then
@@ -937,8 +1016,25 @@ fi
 # ---------- Tunnel 路由 + Access 全自动（需 Account 级权限） ----------
 if [[ "$MODE" == tunnel && -n "${CF_API_TOKEN:-}" && -n "${CF_ACCOUNT_ID:-}" ]]; then
   CF_AUTO_OK=0
+  _cf_ok=1; TUNNEL_ID=""
+  if [[ -n "$EXISTING_TUNNEL_ID" ]]; then
+    # 复用已有 Tunnel：只核对存在且为远程管理，不新建、不取 token、不重注册
+    _tinfo="$(cf_api GET "/accounts/$CF_ACCOUNT_ID/cfd_tunnel/$EXISTING_TUNNEL_ID" 2>/dev/null || true)"
+    _tname="$(jq -r '.result.name // empty' <<<"$_tinfo" 2>/dev/null || true)"
+    _tsrc="$(jq -r '.result.config_src // empty' <<<"$_tinfo" 2>/dev/null || true)"
+    _tdel="$(jq -r '.result.deleted_at // empty' <<<"$_tinfo" 2>/dev/null || true)"
+    if [[ -n "$_tname" && -z "$_tdel" && "$_tsrc" == "cloudflare" ]]; then
+      TUNNEL_ID="$EXISTING_TUNNEL_ID"; REUSED_TUNNEL=1
+      log "复用已有 Tunnel: $_tname（$TUNNEL_ID），合并面板/订阅路由，保留原有路由 + Access"
+    elif [[ -n "$_tname" && "$_tsrc" != "cloudflare" ]]; then
+      warn "已有 Tunnel $_tname 是本地管理（config_src=$_tsrc），API 改不了其 ingress；不新建不重注册，按汇总清单手动加面板/订阅路由"
+      _cf_ok=0
+    else
+      warn "已有 Tunnel $EXISTING_TUNNEL_ID 在此账号查不到（token 权限/账号不一致？）；不新建不重注册，回退手动清单"
+      _cf_ok=0
+    fi
+  else
   log "Cloudflare 全自动：Tunnel $TUNNEL_NAME + 路由 + Access"
-  _cf_ok=1
   TUNNEL_ID="$(cf_api GET "/accounts/$CF_ACCOUNT_ID/cfd_tunnel?name=$TUNNEL_NAME" 2>/dev/null \
     | jq -r '[.result[]? | select(.deleted_at == null)][0].id // empty' 2>/dev/null || true)"
   if [[ -z "$TUNNEL_ID" ]]; then
@@ -951,22 +1047,33 @@ if [[ "$MODE" == tunnel && -n "${CF_API_TOKEN:-}" && -n "${CF_ACCOUNT_ID:-}" ]];
     warn "Tunnel 创建/查找失败（token 缺 Cloudflare Tunnel Edit 权限？），改为手动"
     _cf_ok=0
   fi
+  fi
   if [[ "$_cf_ok" == 1 ]]; then
-    if [[ -z "${TUNNEL_TOKEN:-}" ]]; then
+    if [[ "$REUSED_TUNNEL" != 1 && -z "${TUNNEL_TOKEN:-}" ]]; then
       TUNNEL_TOKEN="$(cf_api GET "/accounts/$CF_ACCOUNT_ID/cfd_tunnel/$TUNNEL_ID/token" 2>/dev/null \
         | jq -r '.result // empty' 2>/dev/null || true)"
       [[ -n "$TUNNEL_TOKEN" ]] || warn "取 Tunnel token 失败，cloudflared 需手动注册"
     fi
-    jq -n --arg ph "$PANEL_HOST" --arg sh "$SUB_HOST" \
-      --argjson pp "$PANEL_PORT" --argjson sp "$SUB_PORT" \
-      '{config:{ingress:[
-         {hostname:$ph, service:("http://localhost:" + ($pp|tostring))},
-         {hostname:$sh, service:("http://localhost:" + ($sp|tostring))},
-         {service:"http_status:404"}]}}' >"$TMPDIR_WORK/ingress.json"
-    cf_api PUT "/accounts/$CF_ACCOUNT_ID/cfd_tunnel/$TUNNEL_ID/configurations" \
-      "$TMPDIR_WORK/ingress.json" 2>/dev/null | jq -e '.success' >/dev/null \
-      && log "Tunnel 路由已写：$PANEL_HOST->$PANEL_PORT，$SUB_HOST->$SUB_PORT" \
-      || warn "Tunnel 路由写入失败，稍后在后台手动加两条 Public Hostname"
+    if [[ "$REUSED_TUNNEL" == 1 ]]; then
+      _cur="$(cf_api GET "/accounts/$CF_ACCOUNT_ID/cfd_tunnel/$TUNNEL_ID/configurations" 2>/dev/null \
+        | jq -c '.result.config.ingress // []' 2>/dev/null || true)"
+      if [[ -n "$_cur" ]]; then
+        printf '%s' "$_cur" | merge_panel_ingress_json >"$TMPDIR_WORK/ingress.json"
+      else
+        warn "读已有 Tunnel ingress 失败，为免覆盖原路由不写入，手动加面板/订阅路由"
+        : >"$TMPDIR_WORK/ingress.json"
+      fi
+    else
+      jq -n --argjson routes "$(build_panel_routes_json)" \
+        '{config:{ingress:($routes + [{service:"http_status:404"}])}}' \
+        >"$TMPDIR_WORK/ingress.json"
+    fi
+    if [[ -s "$TMPDIR_WORK/ingress.json" ]] && cf_api PUT "/accounts/$CF_ACCOUNT_ID/cfd_tunnel/$TUNNEL_ID/configurations" \
+      "$TMPDIR_WORK/ingress.json" 2>/dev/null | jq -e '.success' >/dev/null; then
+      log "Tunnel 路由已写：$PANEL_HOST->$PANEL_PORT，$SUB_HOST->$SUB_PORT$([[ "$REUSED_TUNNEL" == 1 ]] && echo '（原有路由保留）')"
+    else
+      warn "Tunnel 路由写入失败，稍后在后台手动加两条 Public Hostname"
+    fi
     for _h in "$PANEL_HOST" "$SUB_HOST"; do
       _eid="$(cf_api GET "/zones/$CF_ZONE_ID/dns_records?name=$_h" 2>/dev/null \
         | jq -r '.result[0].id // empty' 2>/dev/null || true)"
@@ -1300,7 +1407,7 @@ elif [[ "$MODE" == tunnel ]]; then
 
 剩余手动步骤：
 1. 云安全组放行 SSH + TCP $NODE_PORT + UDP $NODE_PORT（面板/订阅端口不要开公网）
-2. Tunnel 加两条 Public Hostname：$PANEL_SUB -> http://localhost:$PANEL_PORT；
+2. ${EXISTING_TUNNEL_ID:+已有 Tunnel }加两条 Public Hostname：$PANEL_SUB -> http://localhost:$PANEL_PORT；
    $SUB_SUB -> http://localhost:$SUB_PORT（路径留空，不要手动建 A 记录）
 3. Access 只给 $PANEL_HOST 建应用（策略 3x-ui，Allow 本人邮箱）；$SUB_HOST 不建
 4. 浏览器打开面板地址验证先跳 Access 登录；客户端更新订阅验证节点地址为 $NODE_HOST
@@ -1632,7 +1739,13 @@ if [[ "$NODE_MODE" != none ]]; then
 fi
 
 # ---------- cloudflared（仅 Tunnel 版） ----------
-if [[ "$MODE" == tunnel ]]; then
+if [[ "$MODE" == tunnel && -n "$EXISTING_TUNNEL_ID" ]]; then
+  # 复用已有 Tunnel：不装不重注册，写标记供卸载时保留 cloudflared
+  mkdir -p /etc/3x-ui-oneclick
+  printf '%s\n' "$EXISTING_TUNNEL_ID" >/etc/3x-ui-oneclick/reused-tunnel
+  log "复用已有 cloudflared 服务（Tunnel $EXISTING_TUNNEL_ID），跳过安装与注册"
+elif [[ "$MODE" == tunnel ]]; then
+  rm -f /etc/3x-ui-oneclick/reused-tunnel
 log "安装 cloudflared"
 mkdir -p --mode=0755 /usr/share/keyrings
 curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg \

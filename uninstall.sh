@@ -45,6 +45,12 @@ uninstall_xui() {
   printf '%s[+]%s 3x-ui 已卸载\n' "$C_GREEN" "$C_RESET"
 }
 uninstall_cloudflared() {
+  # 复用已有 Tunnel 安装时写了标记：cloudflared 是原有服务，卸载不删
+  if [ -f /etc/3x-ui-oneclick/reused-tunnel ]; then
+    echo "检测到复用已有 Tunnel：保留 cloudflared 服务与 /etc/cloudflared 不动"
+    printf '%s[+]%s cloudflared 已保留（复用已有 Tunnel）\n' "$C_GREEN" "$C_RESET"
+    return 0
+  fi
   systemctl disable --now cloudflared 2>/dev/null || true
   cloudflared service uninstall 2>/dev/null || true
   rm -rf /etc/cloudflared /root/.cloudflared

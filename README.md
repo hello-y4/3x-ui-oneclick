@@ -40,6 +40,7 @@ API token 给足权限后，Tunnel 路由和 Access 也自动建：
 | Account: Access: Apps and Policies Edit | 建 Access 应用与策略 UI（仅面板域名） |
 
 运行时填 API token 和 Access 允许的邮箱即可，Zone/Account ID 自动查；不填则 Tunnel/Access 手动。
+本机已有 cloudflared 在跑时复用已有 Tunnel：不新建、不重注册，只把面板/订阅路由合并进其 ingress（保留原路由），DNS 指向已有 Tunnel；卸载时凭标记保留 cloudflared。
 
 ## 无人值守
 
