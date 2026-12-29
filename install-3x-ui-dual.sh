@@ -1023,6 +1023,7 @@ if [[ "$IP_MODE" == 1 ]]; then
       curl -fsSL https://get.acme.sh | sh || true
     fi
   fi
+  /root/.acme.sh/acme.sh --install-cronjob >/dev/null 2>&1 || true
   # 清掉旧版本存下的 admin@IP 无效邮箱（LE invalidContact）
   if [[ -d /root/.acme.sh ]]; then
     grep -rlE "ACCOUNT_EMAIL=.*@[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+" \
@@ -1062,6 +1063,7 @@ elif [[ "$IP_MODE" == 0 && ( -n "${CF_API_TOKEN:-}" || "$MODE" == pure ) ]]; the
   if [[ ! -x /root/.acme.sh/acme.sh ]]; then
     curl -fsSL https://get.acme.sh | sh -s "email=$ACME_EMAIL"
   fi
+  /root/.acme.sh/acme.sh --install-cronjob >/dev/null 2>&1 || true
   /root/.acme.sh/acme.sh --set-default-ca --server letsencrypt
   export CF_Token="${CF_API_TOKEN:-}" CF_Zone_ID="${CF_ZONE_ID:-}"
     if [[ "$MODE" == pure && -z "${CF_API_TOKEN:-}" ]]; then
