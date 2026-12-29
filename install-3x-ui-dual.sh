@@ -58,7 +58,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.29.3"
+SCRIPT_VERSION="2.29.4"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -73,6 +73,15 @@ done
 log()  { printf '\033[1;32m[+]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[!]\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31m[x]\033[0m %s\n' "$*" >&2; exit 1; }
+
+# 安装成功后清理残余：临时目录/下载文件、wget 副本、旧备份目录（不动汇总/Clash/证书/配置）
+cleanup_residuals() {
+  [[ -n "${TMPDIR_WORK:-}" ]] && rm -rf "$TMPDIR_WORK"
+  rm -f /tmp/install-3x-ui-dual.sh /tmp/install-web.sh /tmp/swap.sh /tmp/ssh_port.sh
+  find /root /tmp -maxdepth 1 -type f \( -name '*.sh.[0-9]*' -o -name '*.tar.gz.[0-9]*' -o -name '*.zip.[0-9]*' -o -name '*.deb.[0-9]*' \) -delete 2>/dev/null || true
+  rm -rf /root/xray-node-backup-* /root/argo-node-backup-*
+  log "已清理残余临时/备份文件"
+}
 
 # 交互界面配色（非终端输出时自动关闭，不污染日志）
 if [[ -t 1 ]]; then
@@ -1688,3 +1697,5 @@ log "完成。汇总（含全部凭据）已写到 $SUMMARY"
 echo
 cat "$SUMMARY"
 log "部署完成"
+
+cleanup_residuals

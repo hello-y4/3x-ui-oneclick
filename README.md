@@ -15,6 +15,8 @@ curl -fsSL https://raw.githubusercontent.com/hello-y4/3x-ui-oneclick/main/instal
 
 3x-ui 本体由脚本自动拉取最新版官方 release 并校验安装，无需手动下载。
 
+- 安装成功后自动清理残余：/tmp 临时/下载文件、/root 与 /tmp 的 wget 副本（*.sh.1 等）、旧备份目录（xray-node-backup-* / argo-node-backup-*）；汇总、Clash 配置、证书、配置不动
+
 ## 使用
 
 ```bash
