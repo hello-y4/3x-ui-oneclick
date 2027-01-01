@@ -62,7 +62,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.29.7"
+SCRIPT_VERSION="2.29.8"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -81,8 +81,9 @@ die()  { printf '\033[1;31m[x]\033[0m %s\n' "$*" >&2; exit 1; }
 # 安装成功后清理残余：临时目录/下载文件、wget 副本、旧备份目录（不动汇总/Clash/证书/配置）
 cleanup_residuals() {
   [[ -n "${TMPDIR_WORK:-}" ]] && rm -rf "$TMPDIR_WORK"
-  rm -f /tmp/install-3x-ui-dual.sh /tmp/install-web.sh /tmp/swap.sh /tmp/ssh_port.sh
-  find /root /tmp -maxdepth 1 -type f \( -name '*.sh.[0-9]*' -o -name '*.tar.gz.[0-9]*' -o -name '*.zip.[0-9]*' -o -name '*.deb.[0-9]*' \) -delete 2>/dev/null || true
+  # 只删本脚本相关文件，绝不通配扫描用户其他备份
+  rm -f /tmp/install-3x-ui-dual.sh /tmp/install-3x-ui-dual.sh.[0-9]* \
+    /tmp/install-web.sh /tmp/swap.sh /tmp/ssh_port.sh
   rm -rf /root/3x-ui-backup-*
   log "已清理残余临时/备份文件"
 }
@@ -580,6 +581,18 @@ if [[ "$SELF_TEST" == 1 ]]; then
   else
     warn "self-test 无 PyYAML，跳过 YAML 解析"
   fi
+  # 静态断言：清理范围 / standalone pre-hook / 校验严格 / UFW 记录 / 失败恢复
+  if grep -q "find /root /tmp -max""depth" "$0"; then
+    die "self-test 失败：cleanup_residuals 不应通配扫描 /root /tmp"
+  fi
+  grep -q -- '--pre-hook "ufw allow 80/tcp' "$0" \
+    || die "self-test 失败：standalone 缺续期 pre-hook"
+  grep -q '拉不到 3x-ui 安装包 sha256 校验文件' "$0" \
+    || die "self-test 失败：sha256 拉不到应 die"
+  grep -q 'on_install_error' "$0" \
+    || die "self-test 失败：缺安装失败恢复 trap"
+  grep -q 'ufw 未启用也写记录' "$0" \
+    || die "self-test 失败：UFW 记录应无条件写入"
   bash -n "$0"
   log "self-test 通过：入站 JSON、完整路由、Geodata 自动更新、Clash 分流、warp-masque 出站、复用 Tunnel 路由合并、语法均正常"
   exit 0
@@ -964,7 +977,18 @@ fi
 TMPDIR_WORK="$(mktemp -d)"
 chmod 700 "$TMPDIR_WORK"
 trap 'rm -rf "$TMPDIR_WORK"' EXIT
-trap 'warn "脚本在第 $LINENO 行出错，已停止。已完成步骤不会自动回滚，修复后可重跑（已有安装需 RECONFIGURE=1）"' ERR
+on_install_error() {
+  local line="$1"
+  warn "脚本在第 $line 行出错，已停止。修复后可重跑（已有安装需 RECONFIGURE=1）"
+  if [[ "${EXISTING:-0}" == 1 ]]; then
+    warn "尝试恢复旧 x-ui 服务…"
+    systemctl restart x-ui >/dev/null 2>&1 \
+      && warn "旧 x-ui 服务已重启" \
+      || warn "旧 x-ui 服务重启失败，手动查 systemctl status x-ui"
+    warn "旧数据库备份（如已生成）在 /root/3x-ui-backup-* 目录"
+  fi
+}
+trap 'on_install_error "$LINENO"' ERR
 
 # ---------- 系统准备 ----------
 log "系统更新并安装依赖"
@@ -1165,6 +1189,7 @@ if [[ "$IP_MODE" == 1 ]]; then
     ensure_ufw_80
     /root/.acme.sh/acme.sh --issue --server letsencrypt \
       --certificate-profile shortlived --days 3 \
+      --pre-hook "ufw allow 80/tcp >/dev/null 2>&1 || true" \
       -d "$PUBLIC_IP" --standalone --keylength ec-384 || true
     if [[ -f "/root/.acme.sh/${PUBLIC_IP}_ecc/fullchain.cer" ]]; then
       /root/.acme.sh/acme.sh --install-cert -d "$PUBLIC_IP" --ecc \
@@ -1199,6 +1224,7 @@ elif [[ "$IP_MODE" == 0 && ( -n "${CF_API_TOKEN:-}" || "$MODE" == pure ) ]]; the
     if [[ "$MODE" == pure && -z "${CF_API_TOKEN:-}" ]]; then
       ensure_ufw_80
       /root/.acme.sh/acme.sh --issue --standalone -d "$DOMAIN" \
+        --pre-hook "ufw allow 80/tcp >/dev/null 2>&1 || true" \
       || [[ -f "/root/.acme.sh/$DOMAIN/fullchain.cer" || -f "/root/.acme.sh/${DOMAIN}_ecc/fullchain.cer" ]] \
       || die "证书签发失败，检查域名指向本机且 80 端口放行"
     elif [[ "$MODE" == pure ]]; then
@@ -1258,20 +1284,27 @@ if [[ "$_xui_got" == 0 ]]; then
     "https://github.com/MHSanaei/3x-ui/releases/download/$XUI_VERSION/$_xui_pkg"
 fi
 _sha_ok=0
-for _sha_base in \
-  ${XUI_MIRROR:+https://github.com/$XUI_MIRROR/releases/download/$XUI_VERSION} \
-  "https://github.com/MHSanaei/3x-ui/releases/download/$XUI_VERSION"; do
+if [[ "$XUI_VERSION" == latest ]]; then
+  _sha_bases=("https://github.com/$XUI_MIRROR/releases/latest/download")
+else
+  _sha_bases=()
+  [[ "$XUI_MIRROR" != none ]] && _sha_bases+=("https://github.com/$XUI_MIRROR/releases/download/$XUI_VERSION")
+  _sha_bases+=("https://github.com/MHSanaei/3x-ui/releases/download/$XUI_VERSION")
+fi
+for _sha_base in "${_sha_bases[@]}"; do
   [[ "$_sha_base" == *"/none/"* ]] && continue
   if curl -fsSL --max-time 15 -o "$TMPDIR_WORK/x-ui.tar.gz.sha256" \
        "$_sha_base/$_xui_pkg.sha256" 2>/dev/null; then _sha_ok=1; break; fi
 done
-if [[ "$_sha_ok" == 1 ]]; then
-  _expected="$(awk '{print $1}' "$TMPDIR_WORK/x-ui.tar.gz.sha256")"
-  _actual="$(sha256sum "$TMPDIR_WORK/x-ui.tar.gz" | awk '{print $1}')"
-  [[ -n "$_expected" && "$_expected" == "$_actual" ]] \
-    || die "3x-ui 安装包校验和不匹配，已停止"
-  log "安装包校验和验证通过"
-fi
+[[ "$_sha_ok" == 1 ]] \
+  || die "拉不到 3x-ui 安装包 sha256 校验文件（镜像与官方都失败），已停止安装"
+_expected="$(awk '{print $1}' "$TMPDIR_WORK/x-ui.tar.gz.sha256")"
+[[ "$_expected" =~ ^[a-fA-F0-9]{64}$ ]] \
+  || die "3x-ui 安装包 sha256 校验文件解析为空/格式异常，已停止安装"
+_actual="$(sha256sum "$TMPDIR_WORK/x-ui.tar.gz" | awk '{print $1}')"
+[[ "${_expected,,}" == "$_actual" ]] \
+  || die "3x-ui 安装包校验和不匹配，已停止"
+log "安装包校验和验证通过"
 tar -xzf "$TMPDIR_WORK/x-ui.tar.gz" -C "$TMPDIR_WORK"
 [[ -x "$TMPDIR_WORK/x-ui/x-ui" ]] || die "3x-ui 安装包结构异常"
 
@@ -1826,18 +1859,19 @@ echo
 cat "$SUMMARY"
 log "部署完成"
 
+# UFW 规则记录：ufw 未启用也写记录（以后启用/卸载可对照清理），只在启用时实际 allow
+mkdir -p /etc/3x-ui-oneclick
+{
+  [[ -f /etc/3x-ui-oneclick/ufw-rules.txt ]] && cat /etc/3x-ui-oneclick/ufw-rules.txt
+  [[ "$NEED_XHTTP" == 1 ]] && echo "$NODE_PORT/tcp"
+  [[ "$NEED_HY2" == 1 ]] && echo "$NODE_PORT/udp"
+  if [[ "$MODE" == pure ]]; then
+    echo "$PANEL_PORT/tcp"
+    echo "$SUB_PORT/tcp"
+  fi
+  [[ "${ACME_STANDALONE:-0}" == 1 ]] && echo "80/tcp"
+} | sort -u >/etc/3x-ui-oneclick/ufw-rules.txt.tmp && mv /etc/3x-ui-oneclick/ufw-rules.txt.tmp /etc/3x-ui-oneclick/ufw-rules.txt || true
 if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
-  mkdir -p /etc/3x-ui-oneclick
-  {
-    [[ -f /etc/3x-ui-oneclick/ufw-rules.txt ]] && cat /etc/3x-ui-oneclick/ufw-rules.txt
-    [[ "$NEED_XHTTP" == 1 ]] && echo "$NODE_PORT/tcp"
-    [[ "$NEED_HY2" == 1 ]] && echo "$NODE_PORT/udp"
-    if [[ "$MODE" == pure ]]; then
-      echo "$PANEL_PORT/tcp"
-      echo "$SUB_PORT/tcp"
-    fi
-    [[ "${ACME_STANDALONE:-0}" == 1 ]] && echo "80/tcp"
-  } | sort -u >/etc/3x-ui-oneclick/ufw-rules.txt.tmp && mv /etc/3x-ui-oneclick/ufw-rules.txt.tmp /etc/3x-ui-oneclick/ufw-rules.txt || true
   while read -r _rule; do
     [[ -n "$_rule" ]] && ufw allow "$_rule" >/dev/null 2>&1 || true
   done </etc/3x-ui-oneclick/ufw-rules.txt
