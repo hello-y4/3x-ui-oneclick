@@ -62,7 +62,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.29.9"
+SCRIPT_VERSION="2.29.10"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -87,6 +87,26 @@ cleanup_residuals() {
   rm -rf /root/3x-ui-backup-*
   log "已清理残余临时/备份文件"
 }
+
+# 输入校验：IPv4 用 ipaddress 严格判断（无 python3 时逐段查范围）
+valid_ipv4() {
+  if command -v python3 >/dev/null; then
+    python3 -c 'import ipaddress,sys; ipaddress.IPv4Address(sys.argv[1])' "$1" 2>/dev/null
+  else
+    [[ "$1" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] || return 1
+    local o; for o in "${BASH_REMATCH[@]:1:4}"; do (( o <= 255 )) || return 1; done
+  fi
+}
+valid_domain() { [[ "$1" =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$ ]]; }
+# UFW 规则是否已存在（用户原有规则不记录、卸载不删）
+ufw_rule_exists() { # $1=端口/协议 如 443/tcp
+  command -v ufw >/dev/null || return 1
+  ufw status 2>/dev/null | grep -qE "^${1//\//\\/}[[:space:]]+ALLOW" && return 0
+  ufw show added 2>/dev/null | grep -qE "ufw allow ${1//\//\\/}([[:space:]]|$)" && return 0
+  return 1
+}
+# 证书复用前查有效期：至少还剩 1 天才复用
+cert_still_valid() { [[ -f "$1" ]] && openssl x509 -checkend 86400 -noout -in "$1" >/dev/null 2>&1; }
 
 # 交互界面配色（非终端输出时自动关闭，不污染日志）
 if [[ -t 1 ]]; then
@@ -604,6 +624,12 @@ if [[ "$SELF_TEST" == 1 ]]; then
   if grep -q 'BBR_MODE[=]' "$0"; then
     die "self-test 失败：本脚本不应硬编码 BBR"
   fi
+  grep -q 'ufw_rule_exists' "$0" || die "self-test 失败：UFW 应只记录新建规则"
+  grep -q 'cert_still_valid' "$0" || die "self-test 失败：证书复用应查有效期"
+  grep -q 'checkend 86400' "$0" || die "self-test 失败：证书有效期检查"
+  grep -q '.rollback-ready' "$0" || die "self-test 失败：缺真回滚备份"
+  grep -q 'valid_ipv4' "$0" || die "self-test 失败：PUBLIC_IP 应严格校验"
+  grep -q 'cloudflared.list.bak' "$0" || die "self-test 失败：apt 源应备份禁用不删除"
   bash -n "$0"
   log "self-test 通过：入站 JSON、完整路由、Geodata 自动更新、Clash 分流、warp-masque 出站、复用 Tunnel 路由合并、语法均正常"
   exit 0
@@ -663,7 +689,7 @@ if [[ -z "$DOMAIN" ]]; then
     PUBLIC_IP="$(curl -4 -fsS --max-time 10 https://api.ipify.org || true)"
     [[ -n "$PUBLIC_IP" ]] || PUBLIC_IP="$(curl -4 -fsS --max-time 10 https://icanhazip.com || true)"
   fi
-  [[ "$PUBLIC_IP" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+  valid_ipv4 "$PUBLIC_IP" \
     || die "探测不到公网 IPv4，请用 PUBLIC_IP= 指定"
   if [[ "$MODE" == tunnel ]]; then
     warn "IP 直连没有域名，Tunnel 用不了，自动切换纯 3x-ui 版"
@@ -671,7 +697,7 @@ if [[ -z "$DOMAIN" ]]; then
   fi
   log "IP 直连模式: $PUBLIC_IP（自动申请 IP 证书，失败回退自签）"
 else
-  [[ "$DOMAIN" =~ ^[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]] || die "域名格式不对: $DOMAIN"
+  valid_domain "$DOMAIN" || die "域名格式不对: $DOMAIN"
 fi
 
 REUSED_TUNNEL=0; EXISTING_TUNNEL_ID=""
@@ -683,7 +709,10 @@ if [[ "$MODE" == tunnel && "${REPLACE_TUNNEL:-0}" != 1 ]]; then
 fi
 prompt_sub_required() { # $1=变量名 $2=提示（自定义填，回车随机）
   local var="$1" text="$2" val=""
-  if [[ -n "${!var:-}" ]]; then return; fi
+  if [[ -n "${!var:-}" ]]; then
+    [[ "${!var}" =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$ ]] || die "子域名前缀格式不对: ${!var}"
+    return
+  fi
   if [[ -t 0 ]]; then
     ui_ask "$text"
     printf ' %s（自定义输入 / 回车随机生成）%s: ' "$C_DIM" "$C_RESET"
@@ -697,6 +726,7 @@ prompt_sub_required() { # $1=变量名 $2=提示（自定义填，回车随机�
     [[ "$val" =~ ^[0-9] ]] && val="a${val:1}"
     printf '      %s→ 随机前缀: %s%s\n' "$C_GREEN" "$val" "$C_RESET"
   fi
+  [[ "$val" =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$ ]] || die "子域名前缀格式不对: $val"
   printf -v "$var" '%s' "$val"
 }
 if [[ "$IP_MODE" == 1 || "$MODE" == pure ]]; then
@@ -793,8 +823,12 @@ CLASH_PATH="${CLASH_PATH#/}"; CLASH_PATH="${CLASH_PATH%/}"
 [[ "$SUB_PATH" != "$CLASH_PATH" ]] || die "订阅路径和 Clash 路径不能相同"
 prompt REALITY_DEST "REALITY 目标（域名或 域名:端口）" "aws.amazon.com:443"
 [[ "$REALITY_DEST" == *:* ]] || REALITY_DEST="$REALITY_DEST:443"
+valid_domain "${REALITY_DEST%:*}" || die "REALITY 目标域名格式不对: $REALITY_DEST"
+[[ "${REALITY_DEST##*:}" =~ ^[0-9]+$ ]] && (( ${REALITY_DEST##*:} >= 1 && ${REALITY_DEST##*:} <= 65535 )) \
+  || die "REALITY 目标端口不合法: $REALITY_DEST"
 prompt REALITY_SNI "REALITY SNI" "${REALITY_DEST%:*}"
 [[ -n "$REALITY_SNI" ]] || REALITY_SNI="${REALITY_DEST%:*}"
+valid_domain "$REALITY_SNI" || die "REALITY SNI 格式不对: $REALITY_SNI"
 prompt_yn() { # $1=变量名 $2=标题 $3=y说明 $4=n说明 $5=y时值 $6=n时值（回车=y）
   local var="$1" text="$2" ytext="$3" ntext="$4" yval="$5" nval="$6" val=""
   if [[ -n "${!var:-}" ]]; then return; fi
@@ -1006,13 +1040,29 @@ chmod 700 "$TMPDIR_WORK"
 trap 'rm -rf "$TMPDIR_WORK"' EXIT
 on_install_error() {
   local line="$1"
+  set +e
   warn "脚本在第 $line 行出错，已停止。修复后可重跑（已有安装需 RECONFIGURE=1）"
-  if [[ "${EXISTING:-0}" == 1 ]]; then
+  if [[ "${EXISTING:-0}" == 1 && -n "${BACKUP_DIR:-}" && -f "$BACKUP_DIR/.rollback-ready" ]]; then
+    warn "回滚旧安装（备份 $BACKUP_DIR）…"
+    systemctl stop x-ui >/dev/null 2>&1
+    if [[ -d "$BACKUP_DIR/x-ui-dir" ]]; then
+      rm -rf /usr/local/x-ui && cp -a "$BACKUP_DIR/x-ui-dir" /usr/local/x-ui
+    fi
+    [[ -f "$BACKUP_DIR/x-ui-bin" ]] && cp -a "$BACKUP_DIR/x-ui-bin" /usr/bin/x-ui
+    [[ -f "$BACKUP_DIR/x-ui.service" ]] && cp -a "$BACKUP_DIR/x-ui.service" /etc/systemd/system/x-ui.service
+    if [[ -d "$BACKUP_DIR/etc-x-ui" ]]; then
+      mkdir -p /etc/x-ui && cp -a "$BACKUP_DIR/etc-x-ui/." /etc/x-ui/
+    fi
+    [[ -f "$BACKUP_DIR/x-ui.db" ]] && cp -a "$BACKUP_DIR/x-ui.db" /etc/x-ui/x-ui.db
+    systemctl daemon-reload >/dev/null 2>&1
+    systemctl restart x-ui >/dev/null 2>&1 \
+      && warn "已回滚旧配置/二进制/unit 并重启 x-ui" \
+      || warn "回滚后 x-ui 重启失败，手动查 systemctl status x-ui，备份在 $BACKUP_DIR"
+  elif [[ "${EXISTING:-0}" == 1 ]]; then
     warn "尝试恢复旧 x-ui 服务…"
     systemctl restart x-ui >/dev/null 2>&1 \
       && warn "旧 x-ui 服务已重启" \
       || warn "旧 x-ui 服务重启失败，手动查 systemctl status x-ui"
-    warn "旧数据库备份（如已生成）在 /root/3x-ui-backup-* 目录"
   fi
 }
 trap 'on_install_error "$LINENO"' ERR
@@ -1021,9 +1071,19 @@ trap 'on_install_error "$LINENO"' ERR
 log "系统更新并安装依赖"
 export DEBIAN_FRONTEND=noninteractive
 if ! apt-get update -y; then
-  warn "apt update 失败，移除 cloudflared 源后重试"
-  rm -f /etc/apt/sources.list.d/cloudflared.list
-  apt-get update -y
+  if [[ -f /etc/apt/sources.list.d/cloudflared.list ]]; then
+    _cf_list_bak="/etc/apt/sources.list.d/cloudflared.list.bak-$(date +%Y%m%d%H%M%S)"
+    warn "apt update 失败，临时禁用 cloudflared 源（备份到 $_cf_list_bak）后重试"
+    mv /etc/apt/sources.list.d/cloudflared.list "$_cf_list_bak"
+    if apt-get update -y; then
+      warn "禁用 cloudflared 源后 update 成功，原源保留在 $_cf_list_bak，确认无用再删"
+    else
+      mv "$_cf_list_bak" /etc/apt/sources.list.d/cloudflared.list
+      die "apt update 仍失败（已恢复 cloudflared 源），检查其他软件源后重跑"
+    fi
+  else
+    die "apt update 失败，检查软件源后重跑"
+  fi
 fi
 apt-get install -y -o Dpkg::Options::=--force-confold curl wget tar jq python3 ca-certificates iproute2 openssl cron iptables socat
 systemctl enable --now cron >/dev/null 2>&1 || true
@@ -1032,7 +1092,7 @@ if [[ -z "${PUBLIC_IP:-}" ]]; then
   PUBLIC_IP="$(curl -4 -fsS --max-time 10 https://api.ipify.org || true)"
   [[ -n "$PUBLIC_IP" ]] || PUBLIC_IP="$(curl -4 -fsS --max-time 10 https://icanhazip.com || true)"
 fi
-if [[ -n "${CF_API_TOKEN:-}" && ! "$PUBLIC_IP" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+if [[ -n "${CF_API_TOKEN:-}" ]] && ! valid_ipv4 "$PUBLIC_IP"; then
   die "探测不到公网 IPv4，请用 PUBLIC_IP= 指定"
 fi
 PUBLIC_IP="${PUBLIC_IP:-未知}"
@@ -1183,11 +1243,15 @@ if [[ "$MODE" == tunnel && -n "${CF_API_TOKEN:-}" && -n "${CF_ACCOUNT_ID:-}" ]];
 fi
 
 ACME_STANDALONE=0
+UFW_80_NEW=0
+# 80 端口策略：HTTP-01 首次验证与自动续期都需要，规则保留不删（续期 pre-hook 再确保）；
+# 只有脚本新建的规则才记录，卸载时只删记录里的，用户原有 80 规则不动。
 ensure_ufw_80() {
   ACME_STANDALONE=1
   if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
+    ufw_rule_exists "80/tcp" || UFW_80_NEW=1
     ufw allow 80/tcp >/dev/null 2>&1 || true
-    log "ufw 已放行 TCP 80（证书验证与续期）"
+    log "ufw 已放行 TCP 80（证书验证与续期，保留规则）"
   fi
 }
 # ---------- 节点证书（acme.sh + DNS 验证 / IP 自签） ----------
@@ -1218,7 +1282,7 @@ if [[ "$IP_MODE" == 1 ]]; then
       --certificate-profile shortlived --days 3 \
       --pre-hook "ufw allow 80/tcp >/dev/null 2>&1 || true" \
       -d "$PUBLIC_IP" --standalone --keylength ec-384 || true
-    if [[ -f "/root/.acme.sh/${PUBLIC_IP}_ecc/fullchain.cer" ]]; then
+    if cert_still_valid "/root/.acme.sh/${PUBLIC_IP}_ecc/fullchain.cer"; then
       /root/.acme.sh/acme.sh --install-cert -d "$PUBLIC_IP" --ecc \
         --key-file /etc/ssl/node/key.pem \
         --fullchain-file /etc/ssl/node/fullchain.pem \
@@ -1252,15 +1316,18 @@ elif [[ "$IP_MODE" == 0 && ( -n "${CF_API_TOKEN:-}" || "$MODE" == pure ) ]]; the
       ensure_ufw_80
       /root/.acme.sh/acme.sh --issue --standalone -d "$DOMAIN" \
         --pre-hook "ufw allow 80/tcp >/dev/null 2>&1 || true" \
-      || [[ -f "/root/.acme.sh/$DOMAIN/fullchain.cer" || -f "/root/.acme.sh/${DOMAIN}_ecc/fullchain.cer" ]] \
+      || cert_still_valid "/root/.acme.sh/$DOMAIN/fullchain.cer" \
+      || cert_still_valid "/root/.acme.sh/${DOMAIN}_ecc/fullchain.cer" \
       || die "证书签发失败，检查域名指向本机且 80 端口放行"
     elif [[ "$MODE" == pure ]]; then
       /root/.acme.sh/acme.sh --issue --dns dns_cf -d "$DOMAIN" \
-      || [[ -f "/root/.acme.sh/$DOMAIN/fullchain.cer" || -f "/root/.acme.sh/${DOMAIN}_ecc/fullchain.cer" ]] \
+      || cert_still_valid "/root/.acme.sh/$DOMAIN/fullchain.cer" \
+      || cert_still_valid "/root/.acme.sh/${DOMAIN}_ecc/fullchain.cer" \
       || die "证书签发失败，检查 CF token 权限（Zone Read + DNS Edit）与 Zone ID"
     else
       /root/.acme.sh/acme.sh --issue --dns dns_cf -d "*.$DOMAIN" -d "$DOMAIN" \
-      || [[ -f "/root/.acme.sh/*.$DOMAIN/fullchain.cer" || -f "/root/.acme.sh/*.${DOMAIN}_ecc/fullchain.cer" ]] \
+      || cert_still_valid "/root/.acme.sh/*.$DOMAIN/fullchain.cer" \
+      || cert_still_valid "/root/.acme.sh/*.${DOMAIN}_ecc/fullchain.cer" \
       || die "证书签发失败，检查 CF token 权限（Zone Read + DNS Edit）与 Zone ID"
     fi
   mkdir -p /etc/ssl/node
@@ -1335,13 +1402,20 @@ log "安装包校验和验证通过"
 tar -xzf "$TMPDIR_WORK/x-ui.tar.gz" -C "$TMPDIR_WORK"
 [[ -x "$TMPDIR_WORK/x-ui/x-ui" ]] || die "3x-ui 安装包结构异常"
 
+BACKUP_DIR=""
 if [[ "$EXISTING" == 1 ]]; then
   BACKUP_DIR="/root/3x-ui-backup-$(date +%Y%m%d%H%M%S)"
   mkdir -p "$BACKUP_DIR"; chmod 700 "$BACKUP_DIR"
   for db in /etc/x-ui/x-ui.db /usr/local/x-ui/x-ui.db; do
     [[ -f "$db" ]] && cp -a "$db" "$BACKUP_DIR/"
   done
-  log "已有数据库已备份到 $BACKUP_DIR"
+  # 真回滚备份：二进制目录、启动脚本、unit、面板配置目录
+  [[ -d /usr/local/x-ui ]] && cp -a /usr/local/x-ui "$BACKUP_DIR/x-ui-dir"
+  [[ -f /usr/bin/x-ui ]] && cp -a /usr/bin/x-ui "$BACKUP_DIR/x-ui-bin"
+  [[ -f /etc/systemd/system/x-ui.service ]] && cp -a /etc/systemd/system/x-ui.service "$BACKUP_DIR/x-ui.service"
+  [[ -d /etc/x-ui ]] && cp -a /etc/x-ui "$BACKUP_DIR/etc-x-ui"
+  touch "$BACKUP_DIR/.rollback-ready"
+  log "已有安装已备份到 $BACKUP_DIR（失败自动回滚）"
   systemctl stop x-ui || true
 fi
 rm -rf /usr/local/x-ui /usr/bin/x-ui
@@ -1886,22 +1960,36 @@ echo
 cat "$SUMMARY"
 log "部署完成"
 
-# UFW 规则记录：ufw 未启用也写记录（以后启用/卸载可对照清理），只在启用时实际 allow
+# UFW 规则记录：只记录脚本新建的规则（用户原有规则不记录、卸载不删）；
+# ufw 未启用也写记录（以后启用/卸载可对照清理），只在启用时实际 allow
 mkdir -p /etc/3x-ui-oneclick
+_desired_rules=()
+[[ "$NEED_XHTTP" == 1 ]] && _desired_rules+=("$NODE_PORT/tcp")
+[[ "$NEED_HY2" == 1 ]] && _desired_rules+=("$NODE_PORT/udp")
+if [[ "$MODE" == pure ]]; then
+  _desired_rules+=("$PANEL_PORT/tcp" "$SUB_PORT/tcp")
+fi
+[[ "${ACME_STANDALONE:-0}" == 1 && "${UFW_80_NEW:-0}" == 1 ]] && _desired_rules+=("80/tcp")
+_old_rules=""
+[[ -f /etc/3x-ui-oneclick/ufw-rules.txt ]] && _old_rules="$(cat /etc/3x-ui-oneclick/ufw-rules.txt)"
+_ufw_active=0
+command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active" && _ufw_active=1
 {
-  [[ -f /etc/3x-ui-oneclick/ufw-rules.txt ]] && cat /etc/3x-ui-oneclick/ufw-rules.txt
-  [[ "$NEED_XHTTP" == 1 ]] && echo "$NODE_PORT/tcp"
-  [[ "$NEED_HY2" == 1 ]] && echo "$NODE_PORT/udp"
-  if [[ "$MODE" == pure ]]; then
-    echo "$PANEL_PORT/tcp"
-    echo "$SUB_PORT/tcp"
-  fi
-  [[ "${ACME_STANDALONE:-0}" == 1 ]] && echo "80/tcp"
+  [[ -n "$_old_rules" ]] && printf '%s\n' "$_old_rules"
+  for _rule in "${_desired_rules[@]}"; do
+    if grep -qx "$_rule" <<<"$_old_rules"; then
+      echo "$_rule"  # 以前脚本建的，继续记录
+    elif [[ "$_ufw_active" == 1 ]] && ufw_rule_exists "$_rule"; then
+      : # 用户原有规则，不记录
+    else
+      echo "$_rule"
+    fi
+  done
 } | sort -u >/etc/3x-ui-oneclick/ufw-rules.txt.tmp && mv /etc/3x-ui-oneclick/ufw-rules.txt.tmp /etc/3x-ui-oneclick/ufw-rules.txt || true
-if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
-  while read -r _rule; do
-    [[ -n "$_rule" ]] && ufw allow "$_rule" >/dev/null 2>&1 || true
-  done </etc/3x-ui-oneclick/ufw-rules.txt
-  log "ufw 已放行节点端口"
+if [[ "$_ufw_active" == 1 ]]; then
+  for _rule in "${_desired_rules[@]}"; do
+    ufw allow "$_rule" >/dev/null 2>&1 || true
+  done
+  log "ufw 已放行节点端口（只记录新建规则）"
 fi
 cleanup_residuals
