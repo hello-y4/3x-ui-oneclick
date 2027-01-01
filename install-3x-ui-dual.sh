@@ -64,7 +64,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.29.15"
+SCRIPT_VERSION="2.29.16"
 DRY_RUN=0
 SELF_TEST=0
 SELF_TEST_SCENARIOS=0
@@ -612,22 +612,25 @@ fi
 
 if [[ "$SELF_TEST_SCENARIOS" == 1 ]]; then
   # dry-run 场景矩阵：pure/tunnel × both/xhttp/hy2 × warp/direct 抽样，断言计划输出
-  _scen_fail=0
+  _scen_fail=0; _scen_pid=""; _scen_tmp=""
+  _scen_cleanup() { [[ -n "${_scen_pid:-}" ]] && kill "$_scen_pid" 2>/dev/null; [[ -n "${_scen_pid:-}" ]] && wait "$_scen_pid" 2>/dev/null; [[ -n "${_scen_tmp:-}" ]] && rm -f "$_scen_tmp"; return 0; }
+  trap '_scen_cleanup; exit 130' INT TERM
+  trap '_scen_cleanup' EXIT
   run_scenario() { # $1=名称 $2=期望子串
     local _name="$1" _expect="$2"
     local _out
-    local _tmp_out; _tmp_out="$(mktemp)"
+    local _tmp_out; _tmp_out="$(mktemp)"; _scen_tmp="$_tmp_out"
     timeout 12s env -i PATH="$PATH" HOME="${HOME:-/root}" \
       MODE="${_SCEN_MODE}" DOMAIN=example.com PANEL_SUB=mb SUB_SUB=sub NODE_SUB=node \
       PANEL_PORT=22222 SUB_PORT=22221 NODE_PORT=443 NODE_MODE="${_SCEN_NODE}" \
       WARP_MODE="${_SCEN_WARP}" ROUTING_MODE=full XUI_VERSION=latest \
       ACME_EMAIL=admin@example.com \
       bash "$0" --dry-run </dev/null >"$_tmp_out" 2>&1 &
-    local _pid=$!
-    if ! wait "$_pid"; then
+    local _pid=$!; _scen_pid="$_pid"
+    if ! wait "$_pid"; then _scen_pid=""
       warn "场景失败（退出非零或超时12s）: $_name"; rm -f "$_tmp_out"; _scen_fail=1; return
     fi
-    _out="$(cat "$_tmp_out")"; rm -f "$_tmp_out"
+    _scen_pid=""; _out="$(cat "$_tmp_out")"; rm -f "$_tmp_out"; _scen_tmp=""
     if ! grep -qF "$_expect" <<<"$_out"; then
       warn "场景失败（计划缺「$_expect」）: $_name"; _scen_fail=1; return
     fi
@@ -737,6 +740,8 @@ if [[ "$SELF_TEST" == 1 ]]; then
   grep -q '_paths+=(/root/.acme.sh)' "$0" || die "self-test 失败：回滚应含 acme 整目录"
   grep -q 'ufw-rules-this-run' "$0" || die "self-test 失败：UFW 回滚应先存本次清单"
   grep -q 'masked|masked-runtime' "$0" || die "self-test 失败：服务状态应补 masked/linked/not-found"
+  grep -q 'api_post_reg' "$0" || die "self-test 失败：WARP 注册应单次执行不重试"
+  grep -q '_scen_cleanup' "$0" || die "self-test 失败：场景测试应有 trap 清理"
   grep -q 'timeout 12s' "$0" || die "self-test 失败：场景测试应有 timeout" 
   grep -q 'ufw-before.txt' "$0" || die "self-test 失败：回滚应记防火墙清单"
   grep -q 'self-test-lifecycle' "$0" || die "self-test 失败：缺生命周期自检"
@@ -1235,14 +1240,21 @@ restore_rollback() {
       enabled-runtime) systemctl enable --runtime "$svc" >/dev/null 2>&1 || true ;;
       masked|masked-runtime) systemctl mask "$svc" >/dev/null 2>&1 || true ;;
       linked|linked-runtime)
-        [[ -n "${fragment:-}" && -f "$fragment" ]] && ln -sf "$fragment" "/etc/systemd/system/$svc.service" 2>/dev/null || true ;;
+        # linked: unit 是指向 FragmentPath 的链接；fragment 为空/不存在/即目标本身时不强行重建
+        if [[ -n "${fragment:-}" && -f "$fragment" && "$fragment" != "/etc/systemd/system/$svc.service" ]]; then
+          ln -sf "$fragment" "/etc/systemd/system/$svc.service" 2>/dev/null || true
+        else
+          warn "服务 $svc 原为 $enabled 但 FragmentPath 不可用（${fragment:-空}），链接关系未恢复"
+        fi ;;
       not-found) systemctl stop "$svc" >/dev/null 2>&1 || true; systemctl disable "$svc" >/dev/null 2>&1 || true
         rm -f "/etc/systemd/system/multi-user.target.wants/$svc.service" ;;
       *) systemctl disable "$svc" >/dev/null 2>&1 || true ;; # disabled/static/indirect 等
     esac
     case "$active" in
       active) systemctl restart "$svc" >/dev/null 2>&1 || true ;;
-      inactive|failed) systemctl stop "$svc" >/dev/null 2>&1 || true ;;
+      inactive|failed) systemctl stop "$svc" >/dev/null 2>&1 || true
+        # failed 无法精确还原（失败原因/计数不可重建），按 inactive 处理并清失败标记
+        [[ "$active" == failed ]] && systemctl reset-failed "$svc" >/dev/null 2>&1 || true ;;
     esac
   done <"$BACKUP_DIR/services.tsv"
 }
@@ -1849,6 +1861,20 @@ api_post() {
   done
   return 1
 }
+# 注册类 POST 单次执行：超时结果未知时不自动重试（防重复注册设备），仅明确 404 才试下一路径
+api_post_reg() { # $1=输出文件 $2=JSON文件 $3..=路径
+  local out="$1" data="$2"; shift 2
+  local path resp code
+  for path in "$@"; do
+    resp="$(curl -skS --connect-timeout 5 --max-time 60 -w '\n%{http_code}' -b "$COOKIE_JAR" -H "X-CSRF-Token: $CSRF_TOKEN" \
+      -H 'Content-Type: application/json' --data @"$data" "$PANEL_BASE$path" 2>/dev/null || true)"
+    code="${resp##*$'\n'}"; resp="${resp%$'\n'*}"
+    printf '%s' "$resp" >"$out"
+    [[ "$(jq -r '.success // false' <<<"$resp" 2>/dev/null)" == true ]] && return 0
+    [[ "$code" == 404 ]] || return 1
+  done
+  return 1
+}
 api_login
 
 # Xray 模板更新：面板接口读表单字段 xraySetting + outboundTestUrl
@@ -1913,9 +1939,7 @@ WARP_OUTBOUND_FILE=""
 if [[ "$WARP_MODE" == warp-masque ]]; then
   log "注册 WARP 设备并生成 warp-masque 出站（面板 regMasque 接口）"
   echo '{}' >"$TMPDIR_WORK/warp-req.json"
-  if api_post "$TMPDIR_WORK/warp-reg.json" "$TMPDIR_WORK/warp-req.json" \
-       /panel/api/xray/warp/regMasque /panel/xray/warp/regMasque \
-     || api_post "$TMPDIR_WORK/warp-reg.json" - \
+  if api_post_reg "$TMPDIR_WORK/warp-reg.json" "$TMPDIR_WORK/warp-req.json" \
        /panel/api/xray/warp/regMasque /panel/xray/warp/regMasque; then
     chmod 600 "$TMPDIR_WORK/warp-reg.json"
     if build_warp_outbound "$TMPDIR_WORK/warp-reg.json" \
