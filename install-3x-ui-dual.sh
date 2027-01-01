@@ -62,7 +62,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.29.8"
+SCRIPT_VERSION="2.29.9"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -593,6 +593,17 @@ if [[ "$SELF_TEST" == 1 ]]; then
     || die "self-test 失败：缺安装失败恢复 trap"
   grep -q 'ufw 未启用也写记录' "$0" \
     || die "self-test 失败：UFW 记录应无条件写入"
+  grep -q 'port_busy_other' "$0" \
+    || die "self-test 失败：端口预检应排除旧 x-ui 占用"
+  grep -q 'os-release' "$0" \
+    || die "self-test 失败：缺 Debian/Ubuntu 检测"
+  grep -q '需要 systemd' "$0" \
+    || die "self-test 失败：缺 systemd 检测"
+  grep -q '面板/订阅端口未确认监听' "$0" \
+    || die "self-test 失败：缺安装后监听验证"
+  if grep -q 'BBR_MODE[=]' "$0"; then
+    die "self-test 失败：本脚本不应硬编码 BBR"
+  fi
   bash -n "$0"
   log "self-test 通过：入站 JSON、完整路由、Geodata 自动更新、Clash 分流、warp-masque 出站、复用 Tunnel 路由合并、语法均正常"
   exit 0
@@ -951,6 +962,17 @@ fi
 # ---------- 预检 ----------
 [[ $EUID -eq 0 ]] || die "请用 root 运行：sudo bash $0"
 command -v apt-get >/dev/null || die "本脚本只支持 Debian/Ubuntu（apt）"
+_os_id=""; _os_like=""
+if [[ -r /etc/os-release ]]; then
+  _os_id="$(. /etc/os-release; echo "${ID:-}")"
+  _os_like="$(. /etc/os-release; echo "${ID_LIKE:-}")"
+fi
+case " $_os_id $_os_like " in
+  *" debian "*|*" ubuntu "*) log "系统检测：${_os_id:-未知}（Debian/Ubuntu 系）" ;;
+  *) warn "未确认 Debian/Ubuntu（os-release ID=${_os_id:-未知}），继续但不保证兼容" ;;
+esac
+command -v systemctl >/dev/null || die "未找到 systemctl，本脚本需要 systemd"
+[[ -d /run/systemd/system ]] || warn "systemd 可能未在运行（/run/systemd/system 不存在），服务注册可能失败"
 case "$(uname -m)" in
   x86_64) XUI_ARCH="amd64" ;;
   aarch64) XUI_ARCH="arm64" ;;
@@ -963,16 +985,21 @@ if [[ "$EXISTING" == 1 && "${RECONFIGURE:-0}" != 1 ]]; then
   die "检测到已有 3x-ui。为防覆盖已停止；确认要重配（先备份数据库、重置面板凭据）请加 RECONFIGURE=1 重跑"
 fi
 
-port_busy() { # $1=tcp|udp $2=端口
-  ss -"${1:0:1}ln" 2>/dev/null | awk '{print $4}' | grep -qE "[:.]$2\$"
+port_busy_other() { # $1=tcp|udp $2=端口；旧 x-ui/xray 自己占用不算冲突
+  local lines
+  lines="$(ss -"${1:0:1}lnp" 2>/dev/null | awk -v p="[:.]$2$" '$4 ~ p')"
+  [[ -n "$lines" ]] || return 1
+  # 全部监听进程都是 x-ui/xray 时视为本脚本旧服务
+  if printf '%s\n' "$lines" | grep -qvE 'x-ui|xray'; then
+    return 0
+  fi
+  return 1
 }
-if [[ "$EXISTING" == 0 ]]; then
-  command -v ss >/dev/null || apt-get install -y iproute2 >/dev/null
-  port_busy tcp "$PANEL_PORT" && die "面板端口 $PANEL_PORT 已被占用"
-  port_busy tcp "$SUB_PORT" && die "订阅端口 $SUB_PORT 已被占用"
-  if [[ "$NEED_XHTTP" == 1 ]] && port_busy tcp "$NODE_PORT"; then die "TCP $NODE_PORT 已被占用"; fi
-  if [[ "$NEED_HY2" == 1 ]] && port_busy udp "$NODE_PORT"; then die "UDP $NODE_PORT 已被占用"; fi
-fi
+command -v ss >/dev/null || apt-get install -y iproute2 >/dev/null
+port_busy_other tcp "$PANEL_PORT" && die "面板端口 $PANEL_PORT 已被其他程序占用"
+port_busy_other tcp "$SUB_PORT" && die "订阅端口 $SUB_PORT 已被其他程序占用"
+if [[ "$NEED_XHTTP" == 1 ]] && port_busy_other tcp "$NODE_PORT"; then die "TCP $NODE_PORT 已被其他程序占用"; fi
+if [[ "$NEED_HY2" == 1 ]] && port_busy_other udp "$NODE_PORT"; then die "UDP $NODE_PORT 已被其他程序占用"; fi
 
 TMPDIR_WORK="$(mktemp -d)"
 chmod 700 "$TMPDIR_WORK"
