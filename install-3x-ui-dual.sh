@@ -63,7 +63,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.29.11"
+SCRIPT_VERSION="2.29.12"
 DRY_RUN=0
 SELF_TEST=0
 SELF_TEST_SCENARIOS=0
@@ -669,8 +669,8 @@ if [[ "$SELF_TEST" == 1 ]]; then
     || die "self-test 失败：sha256 拉不到应 die"
   grep -q 'on_install_error' "$0" \
     || die "self-test 失败：缺安装失败恢复 trap"
-  grep -q 'ufw 未启用也写记录' "$0" \
-    || die "self-test 失败：UFW 记录应无条件写入"
+  grep -q 'ufw-ports-pending' "$0" \
+    || die "self-test 失败：UFW 未启用应只写参考清单"
   grep -q 'port_busy_other' "$0" \
     || die "self-test 失败：端口预检应排除旧 x-ui 占用"
   grep -q 'os-release' "$0" \
@@ -695,6 +695,13 @@ if [[ "$SELF_TEST" == 1 ]]; then
     die "self-test 失败：不应再 curl | sh 装 acme.sh"
   fi
   grep -q 'self-test-scenarios' "$0" || die "self-test 失败：缺场景矩阵自检"
+  grep -q 'snapshot_rollback' "$0" || die "self-test 失败：缺完整快照"
+  grep -q 'manifest.tsv' "$0" || die "self-test 失败：快照应记 manifest"
+  grep -q 'services.tsv' "$0" || die "self-test 失败：快照应记服务 enabled/active"
+  grep -q '/etc/ssl/node /etc/cloudflared' "$0" || die "self-test 失败：快照应含证书目录"
+  grep -q 'restore_rollback' "$0" || die "self-test 失败：缺快照恢复"
+  grep -q '恢复 cloudflared 源后 update 也成功' "$0" || die "self-test 失败：apt 源应恢复验证"
+  grep -q 'UFW 三状态' "$0" || die "self-test 失败：UFW 应区分三状态"
   bash -n "$0"
   log "self-test 通过：入站 JSON、完整路由、Geodata 自动更新、Clash 分流、warp-masque 出站、复用 Tunnel 路由合并、语法均正常"
   exit 0
@@ -1103,26 +1110,72 @@ if [[ "$NEED_HY2" == 1 ]] && port_busy_other udp "$NODE_PORT"; then die "UDP $NO
 TMPDIR_WORK="$(mktemp -d)"
 chmod 700 "$TMPDIR_WORK"
 trap 'rm -rf "$TMPDIR_WORK"' EXIT
+# 回滚快照：manifest 记录路径存在性/权限，服务记录 enabled/active；restore 删除新产生文件
+ROLLBACK_PATHS=(
+  /usr/local/x-ui /usr/bin/x-ui /etc/x-ui
+  /etc/systemd/system/x-ui.service /etc/systemd/system/cloudflared.service
+  /etc/ssl/node /etc/cloudflared /etc/3x-ui-oneclick
+  /root/3x-ui-dual-summary.txt /etc/apt/sources.list.d/cloudflared.list
+)
+snapshot_rollback() {
+  BACKUP_DIR="/root/3x-ui-backup-$(date +%Y%m%d%H%M%S)"
+  mkdir -p "$BACKUP_DIR/snapshot"; chmod 700 "$BACKUP_DIR"
+  local i=0 path mode svc
+  : >"$BACKUP_DIR/manifest.tsv"
+  for path in "${ROLLBACK_PATHS[@]}"; do
+    i=$((i+1))
+    if [[ -e "$path" || -L "$path" ]]; then
+      mode="$(stat -c %a "$path" 2>/dev/null || echo 644)"
+      cp -a "$path" "$BACKUP_DIR/snapshot/$i"
+      printf '1\t%s\t%s\t%s\n' "$mode" "$i" "$path" >>"$BACKUP_DIR/manifest.tsv"
+    else
+      printf '0\t-\t%s\t%s\n' "$i" "$path" >>"$BACKUP_DIR/manifest.tsv"
+    fi
+  done
+  : >"$BACKUP_DIR/services.tsv"
+  for svc in x-ui cloudflared; do
+    printf '%s\t%s\t%s\n' "$svc" \
+      "$(systemctl is-enabled "$svc" 2>/dev/null || echo not-found)" \
+      "$(systemctl is-active "$svc" 2>/dev/null || echo inactive)" \
+      >>"$BACKUP_DIR/services.tsv"
+  done
+  for db in /etc/x-ui/x-ui.db /usr/local/x-ui/x-ui.db; do
+    [[ -f "$db" ]] && cp -a "$db" "$BACKUP_DIR/"
+  done
+  touch "$BACKUP_DIR/.rollback-ready"
+  log "已有安装完整快照已备份到 $BACKUP_DIR（证书/WARP数据在DB与配置目录内，失败自动回滚）"
+}
+restore_rollback() {
+  local exists mode idx path svc enabled active
+  systemctl stop x-ui cloudflared >/dev/null 2>&1 || true
+  while IFS=$'\t' read -r exists mode idx path; do
+    rm -rf "$path"
+    if [[ "$exists" == 1 ]]; then
+      mkdir -p "$(dirname "$path")"
+      cp -a "$BACKUP_DIR/snapshot/$idx" "$path"
+      chmod "$mode" "$path" 2>/dev/null || true
+    fi
+  done < <(tac "$BACKUP_DIR/manifest.tsv")
+  systemctl daemon-reload >/dev/null 2>&1 || true
+  while IFS=$'\t' read -r svc enabled active; do
+    if [[ "$enabled" == enabled ]]; then
+      systemctl enable "$svc" >/dev/null 2>&1 || true
+    else
+      systemctl disable "$svc" >/dev/null 2>&1 || true
+    fi
+    [[ "$active" == active ]] && systemctl restart "$svc" >/dev/null 2>&1 || true
+  done <"$BACKUP_DIR/services.tsv"
+}
 on_install_error() {
   local line="$1"
   set +e
   warn "脚本在第 $line 行出错，已停止。修复后可重跑（已有安装需 RECONFIGURE=1）"
   if [[ "${EXISTING:-0}" == 1 && -n "${BACKUP_DIR:-}" && -f "$BACKUP_DIR/.rollback-ready" ]]; then
-    warn "回滚旧安装（备份 $BACKUP_DIR）…"
-    systemctl stop x-ui >/dev/null 2>&1
-    if [[ -d "$BACKUP_DIR/x-ui-dir" ]]; then
-      rm -rf /usr/local/x-ui && cp -a "$BACKUP_DIR/x-ui-dir" /usr/local/x-ui
-    fi
-    [[ -f "$BACKUP_DIR/x-ui-bin" ]] && cp -a "$BACKUP_DIR/x-ui-bin" /usr/bin/x-ui
-    [[ -f "$BACKUP_DIR/x-ui.service" ]] && cp -a "$BACKUP_DIR/x-ui.service" /etc/systemd/system/x-ui.service
-    if [[ -d "$BACKUP_DIR/etc-x-ui" ]]; then
-      mkdir -p /etc/x-ui && cp -a "$BACKUP_DIR/etc-x-ui/." /etc/x-ui/
-    fi
-    [[ -f "$BACKUP_DIR/x-ui.db" ]] && cp -a "$BACKUP_DIR/x-ui.db" /etc/x-ui/x-ui.db
-    systemctl daemon-reload >/dev/null 2>&1
-    systemctl restart x-ui >/dev/null 2>&1 \
-      && warn "已回滚旧配置/二进制/unit 并重启 x-ui" \
-      || warn "回滚后 x-ui 重启失败，手动查 systemctl status x-ui，备份在 $BACKUP_DIR"
+    warn "回滚旧安装完整快照（备份 $BACKUP_DIR）…"
+    restore_rollback
+    systemctl is-active --quiet x-ui \
+      && warn "已回滚旧配置/二进制/证书/unit 并恢复服务状态" \
+      || warn "回滚完成但 x-ui 未运行（原状态或需手动查 systemctl status x-ui），备份在 $BACKUP_DIR"
   elif [[ "${EXISTING:-0}" == 1 ]]; then
     warn "尝试恢复旧 x-ui 服务…"
     systemctl restart x-ui >/dev/null 2>&1 \
@@ -1131,6 +1184,10 @@ on_install_error() {
   fi
 }
 trap 'on_install_error "$LINENO"' ERR
+BACKUP_DIR=""
+if [[ "$EXISTING" == 1 ]]; then
+  snapshot_rollback
+fi
 
 # ---------- 系统准备 ----------
 log "系统更新并安装依赖"
@@ -1141,7 +1198,15 @@ if ! apt-get update -y; then
     warn "apt update 失败，临时禁用 cloudflared 源（备份到 $_cf_list_bak）后重试"
     mv /etc/apt/sources.list.d/cloudflared.list "$_cf_list_bak"
     if apt-get update -y; then
-      warn "禁用 cloudflared 源后 update 成功，原源保留在 $_cf_list_bak，确认无用再删"
+      # 恢复策略：先恢复原源再验证，验证通过说明失败与该源无关、不长期禁用
+      mv "$_cf_list_bak" /etc/apt/sources.list.d/cloudflared.list
+      if apt-get update -y; then
+        warn "恢复 cloudflared 源后 update 也成功，首次失败与该源无关，已恢复原状"
+      else
+        mv /etc/apt/sources.list.d/cloudflared.list "$_cf_list_bak"
+        warn "恢复 cloudflared 源后 update 仍失败，确认该源有问题，已再次禁用（备份 $_cf_list_bak，修复源后手动改回）"
+        apt-get update -y || die "禁用 cloudflared 源后 apt update 仍失败，检查其他软件源后重跑"
+      fi
     else
       mv "$_cf_list_bak" /etc/apt/sources.list.d/cloudflared.list
       die "apt update 仍失败（已恢复 cloudflared 源），检查其他软件源后重跑"
@@ -1459,20 +1524,7 @@ log "安装包校验和验证通过"
 tar -xzf "$TMPDIR_WORK/x-ui.tar.gz" -C "$TMPDIR_WORK"
 [[ -x "$TMPDIR_WORK/x-ui/x-ui" ]] || die "3x-ui 安装包结构异常"
 
-BACKUP_DIR=""
 if [[ "$EXISTING" == 1 ]]; then
-  BACKUP_DIR="/root/3x-ui-backup-$(date +%Y%m%d%H%M%S)"
-  mkdir -p "$BACKUP_DIR"; chmod 700 "$BACKUP_DIR"
-  for db in /etc/x-ui/x-ui.db /usr/local/x-ui/x-ui.db; do
-    [[ -f "$db" ]] && cp -a "$db" "$BACKUP_DIR/"
-  done
-  # 真回滚备份：二进制目录、启动脚本、unit、面板配置目录
-  [[ -d /usr/local/x-ui ]] && cp -a /usr/local/x-ui "$BACKUP_DIR/x-ui-dir"
-  [[ -f /usr/bin/x-ui ]] && cp -a /usr/bin/x-ui "$BACKUP_DIR/x-ui-bin"
-  [[ -f /etc/systemd/system/x-ui.service ]] && cp -a /etc/systemd/system/x-ui.service "$BACKUP_DIR/x-ui.service"
-  [[ -d /etc/x-ui ]] && cp -a /etc/x-ui "$BACKUP_DIR/etc-x-ui"
-  touch "$BACKUP_DIR/.rollback-ready"
-  log "已有安装已备份到 $BACKUP_DIR（失败自动回滚）"
   systemctl stop x-ui || true
 fi
 rm -rf /usr/local/x-ui /usr/bin/x-ui
@@ -2017,8 +2069,8 @@ echo
 cat "$SUMMARY"
 log "部署完成"
 
-# UFW 规则记录：只记录脚本新建的规则（用户原有规则不记录、卸载不删）；
-# ufw 未启用也写记录（以后启用/卸载可对照清理），只在启用时实际 allow
+# UFW 三状态：脚本实际新建→ufw-rules.txt（卸载只删这些）；用户原有→不记录；
+# ufw 未启用→端口只写 ufw-ports-pending.txt 参考清单，不记规则、卸载不删
 mkdir -p /etc/3x-ui-oneclick
 _desired_rules=()
 [[ "$NEED_XHTTP" == 1 ]] && _desired_rules+=("$NODE_PORT/tcp")
@@ -2026,27 +2078,32 @@ _desired_rules=()
 if [[ "$MODE" == pure ]]; then
   _desired_rules+=("$PANEL_PORT/tcp" "$SUB_PORT/tcp")
 fi
-[[ "${ACME_STANDALONE:-0}" == 1 && "${UFW_80_NEW:-0}" == 1 ]] && _desired_rules+=("80/tcp")
+[[ "${ACME_STANDALONE:-0}" == 1 ]] && _desired_rules+=("80/tcp")
 _old_rules=""
 [[ -f /etc/3x-ui-oneclick/ufw-rules.txt ]] && _old_rules="$(cat /etc/3x-ui-oneclick/ufw-rules.txt)"
 _ufw_active=0
 command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active" && _ufw_active=1
-{
-  [[ -n "$_old_rules" ]] && printf '%s\n' "$_old_rules"
-  for _rule in "${_desired_rules[@]}"; do
-    if grep -qx "$_rule" <<<"$_old_rules"; then
-      echo "$_rule"  # 以前脚本建的，继续记录
-    elif [[ "$_ufw_active" == 1 ]] && ufw_rule_exists "$_rule"; then
-      : # 用户原有规则，不记录
-    else
-      echo "$_rule"
-    fi
-  done
-} | sort -u >/etc/3x-ui-oneclick/ufw-rules.txt.tmp && mv /etc/3x-ui-oneclick/ufw-rules.txt.tmp /etc/3x-ui-oneclick/ufw-rules.txt || true
 if [[ "$_ufw_active" == 1 ]]; then
+  {
+    [[ -n "$_old_rules" ]] && printf '%s\n' "$_old_rules"
+    for _rule in "${_desired_rules[@]}"; do
+      if grep -qx "$_rule" <<<"$_old_rules"; then
+        echo "$_rule"  # 以前脚本建的，继续记录
+      elif ufw_rule_exists "$_rule"; then
+        : # 用户原有规则，不记录
+      else
+        echo "$_rule"  # 本次新建，记录
+      fi
+    done
+  } | sort -u >/etc/3x-ui-oneclick/ufw-rules.txt.tmp && mv /etc/3x-ui-oneclick/ufw-rules.txt.tmp /etc/3x-ui-oneclick/ufw-rules.txt || true
   for _rule in "${_desired_rules[@]}"; do
     ufw allow "$_rule" >/dev/null 2>&1 || true
   done
+  rm -f /etc/3x-ui-oneclick/ufw-ports-pending.txt
   log "ufw 已放行节点端口（只记录新建规则）"
+else
+  # 未启用：不写规则记录（旧记录保留不动），只写参考清单
+  printf '%s\n' "${_desired_rules[@]}" | sort -u >/etc/3x-ui-oneclick/ufw-ports-pending.txt || true
+  warn "ufw 未启用：端口清单写 /etc/3x-ui-oneclick/ufw-ports-pending.txt 供参考（非规则记录，卸载不删）；启用 ufw 后手动放行"
 fi
 cleanup_residuals

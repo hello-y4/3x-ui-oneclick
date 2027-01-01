@@ -38,7 +38,7 @@ uninstall_xui() {
       [ -n "$_rule" ] && ufw delete allow "$_rule" >/dev/null 2>&1 || true
     done </etc/3x-ui-oneclick/ufw-rules.txt
     rm -f /etc/3x-ui-oneclick/ufw-rules.txt
-    echo "ufw 放行规则已清理"
+    echo "ufw 放行规则已清理（只删脚本新建记录）"
   fi
   systemctl disable --now x-ui 2>/dev/null || true
   rm -rf /usr/local/x-ui /etc/x-ui /usr/bin/x-ui /etc/systemd/system/x-ui.service
@@ -48,6 +48,7 @@ uninstall_xui() {
   else
     rm -rf /etc/ssl/node
   fi
+  rm -f /etc/3x-ui-oneclick/ufw-ports-pending.txt
   rm -f /root/3x-ui-dual-summary.txt
   printf '%s[+]%s 3x-ui 已卸载\n' "$C_GREEN" "$C_RESET"
 }
