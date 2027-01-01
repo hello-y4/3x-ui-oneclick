@@ -62,7 +62,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.29.6"
+SCRIPT_VERSION="2.29.7"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -1829,6 +1829,7 @@ log "部署完成"
 if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
   mkdir -p /etc/3x-ui-oneclick
   {
+    [[ -f /etc/3x-ui-oneclick/ufw-rules.txt ]] && cat /etc/3x-ui-oneclick/ufw-rules.txt
     [[ "$NEED_XHTTP" == 1 ]] && echo "$NODE_PORT/tcp"
     [[ "$NEED_HY2" == 1 ]] && echo "$NODE_PORT/udp"
     if [[ "$MODE" == pure ]]; then
@@ -1836,7 +1837,7 @@ if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active
       echo "$SUB_PORT/tcp"
     fi
     [[ "${ACME_STANDALONE:-0}" == 1 ]] && echo "80/tcp"
-  } >/etc/3x-ui-oneclick/ufw-rules.txt || true
+  } | sort -u >/etc/3x-ui-oneclick/ufw-rules.txt.tmp && mv /etc/3x-ui-oneclick/ufw-rules.txt.tmp /etc/3x-ui-oneclick/ufw-rules.txt || true
   while read -r _rule; do
     [[ -n "$_rule" ]] && ufw allow "$_rule" >/dev/null 2>&1 || true
   done </etc/3x-ui-oneclick/ufw-rules.txt
