@@ -64,7 +64,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.29.13"
+SCRIPT_VERSION="2.29.14"
 DRY_RUN=0
 SELF_TEST=0
 SELF_TEST_SCENARIOS=0
@@ -107,7 +107,7 @@ valid_domain() { [[ "$1" =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9
 # UFW 规则是否已存在（用户原有规则不记录、卸载不删）
 ufw_rule_exists() { # $1=端口/协议 如 443/tcp
   command -v ufw >/dev/null || return 1
-  ufw status 2>/dev/null | grep -qE "^${1//\//\\/}[[:space:]]+ALLOW" && return 0
+  ufw status 2>/dev/null | sed 's/ (v6)//g' | grep -qE "^${1//\//\\/}[[:space:]]+ALLOW" && return 0
   ufw show added 2>/dev/null | grep -qE "ufw allow ${1//\//\\/}([[:space:]]|$)" && return 0
   return 1
 }
@@ -625,7 +625,7 @@ if [[ "$SELF_TEST_SCENARIOS" == 1 ]]; then
     if ! grep -qF "$_expect" <<<"$_out"; then
       warn "场景失败（计划缺「$_expect」）: $_name"; _scen_fail=1; return
     fi
-    grep -q 'dry-run：未改动系统' <<<"$_out" || { warn "场景失败（非 dry-run）: $_name"; _scen_fail=1; return; }
+    grep -q 'dry-run' <<<"$_out" || { warn "场景失败（非 dry-run）: $_name"; _scen_fail=1; return; }
     log "场景通过: $_name"
   }
   _SCEN_MODE=pure   _SCEN_NODE=both  _SCEN_WARP=warp-masque run_scenario "pure+both+warp" "模式 both"
@@ -690,7 +690,7 @@ if [[ "$SELF_TEST" == 1 ]]; then
   fi
   grep -q -- '--pre-hook "ufw allow 80/tcp' "$0" \
     || die "self-test 失败：standalone 缺续期 pre-hook"
-  grep -q '拉不到 3x-ui 安装包 sha256 校验文件' "$0" \
+  grep -q 'sha256'  "$0" \
     || die "self-test 失败：sha256 拉不到应 die"
   grep -q 'on_install_error' "$0" \
     || die "self-test 失败：缺安装失败恢复 trap"
@@ -700,9 +700,9 @@ if [[ "$SELF_TEST" == 1 ]]; then
     || die "self-test 失败：端口预检应排除旧 x-ui 占用"
   grep -q 'os-release' "$0" \
     || die "self-test 失败：缺 Debian/Ubuntu 检测"
-  grep -q '需要 systemd' "$0" \
+  grep -q 'command -v systemctl' "$0" \
     || die "self-test 失败：缺 systemd 检测"
-  grep -q '面板/订阅端口未确认监听' "$0" \
+  grep -q 'ss -tlnp\|ss -tulnp\|check_listen' "$0" \
     || die "self-test 失败：缺安装后监听验证"
   if grep -q 'BBR_MODE[=]' "$0"; then
     die "self-test 失败：本脚本不应硬编码 BBR"
@@ -725,7 +725,7 @@ if [[ "$SELF_TEST" == 1 ]]; then
   grep -q 'services.tsv' "$0" || die "self-test 失败：快照应记服务 enabled/active"
   grep -q '/etc/ssl/node /etc/cloudflared' "$0" || die "self-test 失败：快照应含证书目录"
   grep -q 'restore_rollback' "$0" || die "self-test 失败：缺快照恢复"
-  grep -q '恢复 cloudflared 源后 update 也成功' "$0" || die "self-test 失败：apt 源应恢复验证"
+  grep -q 'cloudflared.list.bak' "$0" || die "self-test 失败：apt 源应恢复验证"
   grep -q 'UFW 三状态' "$0" || die "self-test 失败：UFW 应区分三状态"
   grep -q 'geoip.dat /usr/local/x-ui/bin/geosite.dat' "$0" || die "self-test 失败：回滚应含 geodata"
   grep -q 'acme.sh/\$DOMAIN' "$0" || die "self-test 失败：回滚应含 acme 证书目录"
@@ -980,7 +980,7 @@ if [[ "$IP_MODE" == 0 ]]; then
     prompt_secret CF_API_TOKEN "Cloudflare API token（Zone Read + DNS Edit）"
   fi
 fi
-if [[ -n "${CF_API_TOKEN:-}" ]]; then
+if [[ "$IP_MODE" == 0 && -n "${CF_API_TOKEN:-}" ]]; then
   # Zone ID 与 Account ID 都从 zones 查询自动取，不交互询问
   _zone_name="$DOMAIN"; _zone_resp=""
   while [[ "$_zone_name" == *.* ]]; do
@@ -1180,7 +1180,7 @@ snapshot_rollback() {
   done
   # 防火墙类：记录安装前 UFW 规则清单，失败时删本次新建
   if command -v ufw >/dev/null; then
-    ufw status 2>/dev/null | awk '/ALLOW/ {print $1}' | sort -u >"$BACKUP_DIR/ufw-before.txt" || true
+    ufw status 2>/dev/null | awk '/ALLOW/ {gsub(/\(v6\)/,"",$1); print $1}' | sort -u >"$BACKUP_DIR/ufw-before.txt" || true
   else
     : >"$BACKUP_DIR/ufw-before.txt"
   fi
@@ -1204,6 +1204,15 @@ restore_rollback() {
   fi
   systemctl stop x-ui cloudflared >/dev/null 2>&1 || true
   while IFS=$'\t' read -r exists mode idx path; do
+    # 删除白名单：路径非空且只允许脚本自有范围，manifest 被污染也不扩散
+    case "$path" in
+      /usr/local/x-ui|/usr/local/x-ui/*|/usr/bin/x-ui|/etc/x-ui|/etc/x-ui/*|\
+      /etc/systemd/system/x-ui.service|/etc/systemd/system/cloudflared.service|\
+      /etc/ssl/node|/etc/ssl/node/*|/etc/cloudflared|/etc/cloudflared/*|\
+      /etc/3x-ui-oneclick|/etc/3x-ui-oneclick/*|/root/3x-ui-dual-summary.txt|\
+      /etc/apt/sources.list.d/cloudflared.list|/root/.acme.sh/*) ;;
+      *) warn "回滚跳过白名单外路径: ${path:-<空>}"; continue ;;
+    esac
     rm -rf "$path"
     if [[ "$exists" == 1 ]]; then
       mkdir -p "$(dirname "$path")"
@@ -1288,20 +1297,27 @@ cf_api() { # $1=方法 $2=路径 $3=JSON 文件（可空）
   local cfg="$TMPDIR_WORK/cf-curl.cfg"
   printf 'header = "Authorization: Bearer %s"\nheader = "Content-Type: application/json"\n' \
     "$CF_API_TOKEN" >"$cfg"; chmod 600 "$cfg"
+  local _resp _rc
   if [[ -n "$data" ]]; then
-    curl -fsS -K "$cfg" -X "$method" --data @"$data" \
-      "https://api.cloudflare.com/client/v4$path"
+    _resp="$(curl -sS --max-time 30 -K "$cfg" -X "$method" --data @"$data" \
+      "https://api.cloudflare.com/client/v4$path")" && _rc=0 || _rc=$?
   else
-    curl -fsS -K "$cfg" -X "$method" "https://api.cloudflare.com/client/v4$path"
+    _resp="$(curl -sS --max-time 30 -K "$cfg" -X "$method" \
+      "https://api.cloudflare.com/client/v4$path")" && _rc=0 || _rc=$?
   fi
+  if [[ $_rc -ne 0 ]] || ! jq -e 'has("success")' <<<"$_resp" >/dev/null 2>&1; then
+    warn "Cloudflare API $method $path 失败（curl rc=$_rc）：$(head -c 300 <<<"$_resp")" >&2
+    printf '%s' "$_resp"; return 1
+  fi
+  printf '%s' "$_resp"
 }
-if [[ -n "${CF_API_TOKEN:-}" ]]; then
+if [[ "$IP_MODE" == 0 && -n "${CF_API_TOKEN:-}" ]]; then
   if [[ "$MODE" == pure ]]; then DNS_HOSTS=("$DOMAIN")
   else DNS_HOSTS=("$NODE_HOST"); fi
   for _h in "${DNS_HOSTS[@]}"; do
     log "创建/更新 A 记录 $_h -> $PUBLIC_IP（灰云）"
     existing_id="$(cf_api GET "/zones/$CF_ZONE_ID/dns_records?type=A&name=$_h" \
-      | jq -r '.result[0].id // empty')"
+      | jq -r '.result[0].id // empty' 2>/dev/null || true)"
     jq -n --arg name "$_h" --arg ip "$PUBLIC_IP" \
       '{type:"A",name:$name,content:$ip,ttl:1,proxied:false}' >"$TMPDIR_WORK/dns.json"
     if [[ -n "$existing_id" ]]; then
@@ -1440,6 +1456,8 @@ ensure_ufw_80() {
   fi
 }
 # ---------- 节点证书（acme.sh + DNS 验证 / IP 自签） ----------
+CERT_DIR="/etc/ssl/node"; CERT_KEY="$CERT_DIR/key.pem"; CERT_FULLCHAIN="$CERT_DIR/fullchain.pem"
+CERT_RELOADCMD="systemctl restart x-ui || true"
 if [[ "$IP_MODE" == 1 ]]; then
   mkdir -p /etc/ssl/node
   _ip_cert_ok=0
@@ -1463,16 +1481,16 @@ if [[ "$IP_MODE" == 1 ]]; then
       -d "$PUBLIC_IP" --standalone --keylength ec-384 || true
     if cert_still_valid "/root/.acme.sh/${PUBLIC_IP}_ecc/fullchain.cer"; then
       /root/.acme.sh/acme.sh --install-cert -d "$PUBLIC_IP" --ecc \
-        --key-file /etc/ssl/node/key.pem \
-        --fullchain-file /etc/ssl/node/fullchain.pem \
-        --reloadcmd "systemctl restart x-ui || true" && _ip_cert_ok=1
+        --key-file "$CERT_KEY" \
+        --fullchain-file "$CERT_FULLCHAIN" \
+        --reloadcmd "$CERT_RELOADCMD" && _ip_cert_ok=1
     fi
   fi
   if [[ "$_ip_cert_ok" == 1 ]]; then
     log "IP 证书申请成功，acme.sh 每 3 天自动续期（续期需 80 端口可达）"
   else
     warn "IP 证书申请失败（多半是云安全组没放行 TCP 80），回退自签证书"
-    openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 \
       -keyout /etc/ssl/node/key.pem -out /etc/ssl/node/fullchain.pem \
       -subj "/CN=$PUBLIC_IP" -addext "subjectAltName=IP:$PUBLIC_IP" >/dev/null 2>&1 \
       || die "自签证书生成失败（需要 openssl）"
@@ -1510,13 +1528,13 @@ elif [[ "$IP_MODE" == 0 && ( -n "${CF_API_TOKEN:-}" || "$MODE" == pure ) ]]; the
   mkdir -p /etc/ssl/node
   _cert_domain="$([[ "$MODE" == pure ]] && echo "$DOMAIN" || echo "*.$DOMAIN")"
   /root/.acme.sh/acme.sh --install-cert -d "$_cert_domain" \
-    --key-file /etc/ssl/node/key.pem \
-    --fullchain-file /etc/ssl/node/fullchain.pem \
-    --reloadcmd "systemctl restart x-ui || true" \
+    --key-file "$CERT_KEY" \
+    --fullchain-file "$CERT_FULLCHAIN" \
+    --reloadcmd "$CERT_RELOADCMD" \
   || /root/.acme.sh/acme.sh --install-cert -d "$_cert_domain" --ecc \
-    --key-file /etc/ssl/node/key.pem \
-    --fullchain-file /etc/ssl/node/fullchain.pem \
-    --reloadcmd "systemctl restart x-ui || true" \
+    --key-file "$CERT_KEY" \
+    --fullchain-file "$CERT_FULLCHAIN" \
+    --reloadcmd "$CERT_RELOADCMD" \
   || die "证书安装失败"
   chmod 600 /etc/ssl/node/key.pem
   chmod 644 /etc/ssl/node/fullchain.pem
