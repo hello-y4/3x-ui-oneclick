@@ -64,7 +64,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.29.14"
+SCRIPT_VERSION="2.29.15"
 DRY_RUN=0
 SELF_TEST=0
 SELF_TEST_SCENARIOS=0
@@ -616,12 +616,18 @@ if [[ "$SELF_TEST_SCENARIOS" == 1 ]]; then
   run_scenario() { # $1=名称 $2=期望子串
     local _name="$1" _expect="$2"
     local _out
-    _out="$(env -i PATH="$PATH" HOME="${HOME:-/root}" \
+    local _tmp_out; _tmp_out="$(mktemp)"
+    timeout 12s env -i PATH="$PATH" HOME="${HOME:-/root}" \
       MODE="${_SCEN_MODE}" DOMAIN=example.com PANEL_SUB=mb SUB_SUB=sub NODE_SUB=node \
       PANEL_PORT=22222 SUB_PORT=22221 NODE_PORT=443 NODE_MODE="${_SCEN_NODE}" \
       WARP_MODE="${_SCEN_WARP}" ROUTING_MODE=full XUI_VERSION=latest \
       ACME_EMAIL=admin@example.com \
-      bash "$0" --dry-run </dev/null 2>&1)" || { warn "场景失败（退出非零）: $_name"; _scen_fail=1; return; }
+      bash "$0" --dry-run </dev/null >"$_tmp_out" 2>&1 &
+    local _pid=$!
+    if ! wait "$_pid"; then
+      warn "场景失败（退出非零或超时12s）: $_name"; rm -f "$_tmp_out"; _scen_fail=1; return
+    fi
+    _out="$(cat "$_tmp_out")"; rm -f "$_tmp_out"
     if ! grep -qF "$_expect" <<<"$_out"; then
       warn "场景失败（计划缺「$_expect」）: $_name"; _scen_fail=1; return
     fi
@@ -728,7 +734,10 @@ if [[ "$SELF_TEST" == 1 ]]; then
   grep -q 'cloudflared.list.bak' "$0" || die "self-test 失败：apt 源应恢复验证"
   grep -q 'UFW 三状态' "$0" || die "self-test 失败：UFW 应区分三状态"
   grep -q 'geoip.dat /usr/local/x-ui/bin/geosite.dat' "$0" || die "self-test 失败：回滚应含 geodata"
-  grep -q 'acme.sh/\$DOMAIN' "$0" || die "self-test 失败：回滚应含 acme 证书目录"
+  grep -q '_paths+=(/root/.acme.sh)' "$0" || die "self-test 失败：回滚应含 acme 整目录"
+  grep -q 'ufw-rules-this-run' "$0" || die "self-test 失败：UFW 回滚应先存本次清单"
+  grep -q 'masked|masked-runtime' "$0" || die "self-test 失败：服务状态应补 masked/linked/not-found"
+  grep -q 'timeout 12s' "$0" || die "self-test 失败：场景测试应有 timeout" 
   grep -q 'ufw-before.txt' "$0" || die "self-test 失败：回滚应记防火墙清单"
   grep -q 'self-test-lifecycle' "$0" || die "self-test 失败：缺生命周期自检"
   grep -q -- '--connect-timeout 10 --max-time 600' "$0" || die "self-test 失败：下载应统一超时"
@@ -1155,17 +1164,14 @@ snapshot_rollback() {
   local _paths=("${ROLLBACK_PATHS[@]}"
     /usr/local/x-ui/bin/geoip.dat /usr/local/x-ui/bin/geosite.dat
     /usr/local/x-ui/geoip.dat /usr/local/x-ui/geosite.dat)
-  if [[ -n "${DOMAIN:-}" ]]; then
-    _paths+=("/root/.acme.sh/$DOMAIN" "/root/.acme.sh/${DOMAIN}_ecc"
-             "/root/.acme.sh/*.$DOMAIN" "/root/.acme.sh/*.${DOMAIN}_ecc")
-  fi
-  [[ -n "${PUBLIC_IP:-}" ]] && _paths+=("/root/.acme.sh/${PUBLIC_IP}_ecc")
+  # ACME 整目录快照（账户配置+全局状态+证书），备份失败停止安装，不只记清单
+  _paths+=(/root/.acme.sh)
   : >"$BACKUP_DIR/manifest.tsv"
   for path in "${_paths[@]}"; do
     i=$((i+1))
     if [[ -e "$path" || -L "$path" ]]; then
       mode="$(stat -c %a "$path" 2>/dev/null || echo 644)"
-      cp -a "$path" "$BACKUP_DIR/snapshot/$i"
+      cp -a "$path" "$BACKUP_DIR/snapshot/$i" || die "回滚快照备份失败: $path（停止安装，未改动系统）"
       printf '1\t%s\t%s\t%s\n' "$mode" "$i" "$path" >>"$BACKUP_DIR/manifest.tsv"
     else
       printf '0\t-\t%s\t%s\n' "$i" "$path" >>"$BACKUP_DIR/manifest.tsv"
@@ -1173,9 +1179,10 @@ snapshot_rollback() {
   done
   : >"$BACKUP_DIR/services.tsv"
   for svc in x-ui cloudflared; do
-    printf '%s\t%s\t%s\n' "$svc" \
+    printf '%s\t%s\t%s\t%s\n' "$svc" \
       "$(systemctl is-enabled "$svc" 2>/dev/null || echo not-found)" \
       "$(systemctl is-active "$svc" 2>/dev/null || echo inactive)" \
+      "$(systemctl show -p FragmentPath --value "$svc" 2>/dev/null || true)" \
       >>"$BACKUP_DIR/services.tsv"
   done
   # 防火墙类：记录安装前 UFW 规则清单，失败时删本次新建
@@ -1192,15 +1199,16 @@ snapshot_rollback() {
   log "已有安装完整快照已备份到 $BACKUP_DIR（证书/WARP数据在DB与配置目录内，失败自动回滚）"
 }
 restore_rollback() {
-  local exists mode idx path svc enabled active _rule
-  # 防火墙类：删除本次新建的 UFW 规则（记录里有、安装前清单没有的）
-  if command -v ufw >/dev/null && [[ -f /etc/3x-ui-oneclick/ufw-rules.txt ]]; then
+  local exists mode idx path svc enabled active fragment _rule
+  # 防火墙类：先把本次规则清单存独立文件（manifest 恢复会删/还原 ufw-rules.txt，顺序不能反）
+  cp -a /etc/3x-ui-oneclick/ufw-rules.txt "$BACKUP_DIR/ufw-rules-this-run.txt" 2>/dev/null || : >"$BACKUP_DIR/ufw-rules-this-run.txt"
+  if command -v ufw >/dev/null && [[ -s "$BACKUP_DIR/ufw-rules-this-run.txt" ]]; then
     while read -r _rule; do
       [[ -n "$_rule" ]] || continue
       grep -qxF "$_rule" "$BACKUP_DIR/ufw-rules-before.txt" 2>/dev/null && continue
       grep -qxF "$_rule" "$BACKUP_DIR/ufw-before.txt" 2>/dev/null && continue
       ufw delete allow "$_rule" >/dev/null 2>&1 || true
-    done </etc/3x-ui-oneclick/ufw-rules.txt
+    done <"$BACKUP_DIR/ufw-rules-this-run.txt"
   fi
   systemctl stop x-ui cloudflared >/dev/null 2>&1 || true
   while IFS=$'\t' read -r exists mode idx path; do
@@ -1210,7 +1218,7 @@ restore_rollback() {
       /etc/systemd/system/x-ui.service|/etc/systemd/system/cloudflared.service|\
       /etc/ssl/node|/etc/ssl/node/*|/etc/cloudflared|/etc/cloudflared/*|\
       /etc/3x-ui-oneclick|/etc/3x-ui-oneclick/*|/root/3x-ui-dual-summary.txt|\
-      /etc/apt/sources.list.d/cloudflared.list|/root/.acme.sh/*) ;;
+      /etc/apt/sources.list.d/cloudflared.list|/root/.acme.sh|/root/.acme.sh/*) ;;
       *) warn "回滚跳过白名单外路径: ${path:-<空>}"; continue ;;
     esac
     rm -rf "$path"
@@ -1221,13 +1229,21 @@ restore_rollback() {
     fi
   done < <(tac "$BACKUP_DIR/manifest.tsv")
   systemctl daemon-reload >/dev/null 2>&1 || true
-  while IFS=$'\t' read -r svc enabled active; do
-    if [[ "$enabled" == enabled ]]; then
-      systemctl enable "$svc" >/dev/null 2>&1 || true
-    else
-      systemctl disable "$svc" >/dev/null 2>&1 || true
-    fi
-    [[ "$active" == active ]] && systemctl restart "$svc" >/dev/null 2>&1 || true
+  while IFS=$'\t' read -r svc enabled active fragment; do
+    case "$enabled" in
+      enabled) systemctl unmask "$svc" >/dev/null 2>&1 || true; systemctl enable "$svc" >/dev/null 2>&1 || true ;;
+      enabled-runtime) systemctl enable --runtime "$svc" >/dev/null 2>&1 || true ;;
+      masked|masked-runtime) systemctl mask "$svc" >/dev/null 2>&1 || true ;;
+      linked|linked-runtime)
+        [[ -n "${fragment:-}" && -f "$fragment" ]] && ln -sf "$fragment" "/etc/systemd/system/$svc.service" 2>/dev/null || true ;;
+      not-found) systemctl stop "$svc" >/dev/null 2>&1 || true; systemctl disable "$svc" >/dev/null 2>&1 || true
+        rm -f "/etc/systemd/system/multi-user.target.wants/$svc.service" ;;
+      *) systemctl disable "$svc" >/dev/null 2>&1 || true ;; # disabled/static/indirect 等
+    esac
+    case "$active" in
+      active) systemctl restart "$svc" >/dev/null 2>&1 || true ;;
+      inactive|failed) systemctl stop "$svc" >/dev/null 2>&1 || true ;;
+    esac
   done <"$BACKUP_DIR/services.tsv"
 }
 on_install_error() {
