@@ -23,6 +23,7 @@
 #   sudo bash install-3x-ui-dual.sh --dry-run  # 只打印计划
 #   bash install-3x-ui-dual.sh --self-test     # 本地自检（需 jq）
 #   bash install-3x-ui-dual.sh --self-test-scenarios  # dry-run 场景矩阵自检
+#   bash install-3x-ui-dual.sh --self-test-lifecycle  # 真机生命周期清单+只读检查
 # 无人值守示例：
 #   MODE=tunnel DOMAIN=example.com TUNNEL_TOKEN=xxx CF_API_TOKEN=xxx \
 #   CF_ZONE_ID=xxx ASSUME_YES=1 sudo -E bash install-3x-ui-dual.sh
@@ -63,15 +64,17 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.29.12"
+SCRIPT_VERSION="2.29.13"
 DRY_RUN=0
 SELF_TEST=0
 SELF_TEST_SCENARIOS=0
+SELF_TEST_LIFECYCLE=0
 for arg in "$@"; do
   case "$arg" in
     --dry-run) DRY_RUN=1 ;;
     --self-test) SELF_TEST=1 ;;
     --self-test-scenarios) SELF_TEST_SCENARIOS=1 ;;
+    --self-test-lifecycle) SELF_TEST_LIFECYCLE=1 ;;
     -h|--help) sed -n '2,50p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "未知参数: $arg（--help 查看用法）" >&2; exit 2 ;;
   esac
@@ -117,7 +120,7 @@ install_acme() { # $1=邮箱(可空)；已装则跳过；失败返回非零
   local _url="https://github.com/acmesh-official/acme.sh/archive/refs/tags/${ACME_VERSION}.tar.gz"
   local _tmp; _tmp="$(mktemp -d)" || return 1
   log "安装 acme.sh $ACME_VERSION（来源 $_url）"
-  if ! curl -fsSL --retry 3 -o "$_tmp/acme.tar.gz" "$_url"; then
+  if ! curl -fsSL --connect-timeout 10 --max-time 180 --retry 3 --retry-max-time 300 -o "$_tmp/acme.tar.gz" "$_url"; then
     warn "acme.sh $ACME_VERSION 下载失败（$_url）"; rm -rf "$_tmp"; return 1
   fi
   if ! tar -tzf "$_tmp/acme.tar.gz" | grep -qE '(^|/)acme\.sh$'; then
@@ -585,6 +588,28 @@ detect_existing_tunnel_id() {
     | grep -oiE "(tunnelID|Tunnel ID)[= :]+$uuid_re" | grep -oiE "$uuid_re" | tail -1 || true
 }
 
+if [[ "$SELF_TEST_LIFECYCLE" == 1 ]]; then
+  # 真机生命周期清单 + 只读检查（不改系统）：在已安装的 VPS 上跑
+  log "生命周期只读检查（不改系统）"
+  for _svc in x-ui cloudflared; do
+    _en="$(systemctl is-enabled "$_svc" 2>/dev/null || true)"
+    _ac="$(systemctl is-active "$_svc" 2>/dev/null || true)"
+    printf '  服务 %-12s enabled=%s active=%s\n' "$_svc" "${_en:-not-found}" "${_ac:-inactive}"
+  done
+  [[ -f /root/3x-ui-dual-summary.txt ]] && log "汇总存在: /root/3x-ui-dual-summary.txt" || warn "无汇总文件（未安装？）"
+  [[ -f /etc/ssl/node/fullchain.pem ]] && openssl x509 -in /etc/ssl/node/fullchain.pem -noout -enddate 2>/dev/null | sed 's/^/  证书 /' || warn "无节点证书"
+  [[ -f /etc/3x-ui-oneclick/ufw-rules.txt ]] && { echo "  UFW 记录规则:"; sed 's/^/    /' /etc/3x-ui-oneclick/ufw-rules.txt; } || warn "无 UFW 规则记录"
+  command -v ufw >/dev/null && ufw status 2>/dev/null | head -1 | sed 's/^/  /' || true
+  echo "真机清单（手动逐项验）："
+  echo "  1. 首次安装后重启 VPS，x-ui/cloudflared 状态正确"
+  echo "  2. 保留旧配置重复安装，旧服务可恢复"
+  echo "  3. 安装中人为制造失败，文件/防火墙恢复"
+  echo "  4. 证书续期失败时旧证书不被破坏"
+  echo "  5. 卸载后 iptables/UFW/sysctl 只清脚本拥有的"
+  echo "  6. 卸载后重装，端口/证书权限正确"
+  exit 0
+fi
+
 if [[ "$SELF_TEST_SCENARIOS" == 1 ]]; then
   # dry-run 场景矩阵：pure/tunnel × both/xhttp/hy2 × warp/direct 抽样，断言计划输出
   _scen_fail=0
@@ -702,6 +727,11 @@ if [[ "$SELF_TEST" == 1 ]]; then
   grep -q 'restore_rollback' "$0" || die "self-test 失败：缺快照恢复"
   grep -q '恢复 cloudflared 源后 update 也成功' "$0" || die "self-test 失败：apt 源应恢复验证"
   grep -q 'UFW 三状态' "$0" || die "self-test 失败：UFW 应区分三状态"
+  grep -q 'geoip.dat /usr/local/x-ui/bin/geosite.dat' "$0" || die "self-test 失败：回滚应含 geodata"
+  grep -q 'acme.sh/\$DOMAIN' "$0" || die "self-test 失败：回滚应含 acme 证书目录"
+  grep -q 'ufw-before.txt' "$0" || die "self-test 失败：回滚应记防火墙清单"
+  grep -q 'self-test-lifecycle' "$0" || die "self-test 失败：缺生命周期自检"
+  grep -q -- '--connect-timeout 10 --max-time 600' "$0" || die "self-test 失败：下载应统一超时"
   bash -n "$0"
   log "self-test 通过：入站 JSON、完整路由、Geodata 自动更新、Clash 分流、warp-masque 出站、复用 Tunnel 路由合并、语法均正常"
   exit 0
@@ -1121,8 +1151,17 @@ snapshot_rollback() {
   BACKUP_DIR="/root/3x-ui-backup-$(date +%Y%m%d%H%M%S)"
   mkdir -p "$BACKUP_DIR/snapshot"; chmod 700 "$BACKUP_DIR"
   local i=0 path mode svc
+  # 四类回滚之文件类补全：geodata + 本节点 acme 证书目录（动态）
+  local _paths=("${ROLLBACK_PATHS[@]}"
+    /usr/local/x-ui/bin/geoip.dat /usr/local/x-ui/bin/geosite.dat
+    /usr/local/x-ui/geoip.dat /usr/local/x-ui/geosite.dat)
+  if [[ -n "${DOMAIN:-}" ]]; then
+    _paths+=("/root/.acme.sh/$DOMAIN" "/root/.acme.sh/${DOMAIN}_ecc"
+             "/root/.acme.sh/*.$DOMAIN" "/root/.acme.sh/*.${DOMAIN}_ecc")
+  fi
+  [[ -n "${PUBLIC_IP:-}" ]] && _paths+=("/root/.acme.sh/${PUBLIC_IP}_ecc")
   : >"$BACKUP_DIR/manifest.tsv"
-  for path in "${ROLLBACK_PATHS[@]}"; do
+  for path in "${_paths[@]}"; do
     i=$((i+1))
     if [[ -e "$path" || -L "$path" ]]; then
       mode="$(stat -c %a "$path" 2>/dev/null || echo 644)"
@@ -1139,6 +1178,13 @@ snapshot_rollback() {
       "$(systemctl is-active "$svc" 2>/dev/null || echo inactive)" \
       >>"$BACKUP_DIR/services.tsv"
   done
+  # 防火墙类：记录安装前 UFW 规则清单，失败时删本次新建
+  if command -v ufw >/dev/null; then
+    ufw status 2>/dev/null | awk '/ALLOW/ {print $1}' | sort -u >"$BACKUP_DIR/ufw-before.txt" || true
+  else
+    : >"$BACKUP_DIR/ufw-before.txt"
+  fi
+  cp -a /etc/3x-ui-oneclick/ufw-rules.txt "$BACKUP_DIR/ufw-rules-before.txt" 2>/dev/null || : >"$BACKUP_DIR/ufw-rules-before.txt"
   for db in /etc/x-ui/x-ui.db /usr/local/x-ui/x-ui.db; do
     [[ -f "$db" ]] && cp -a "$db" "$BACKUP_DIR/"
   done
@@ -1146,7 +1192,16 @@ snapshot_rollback() {
   log "已有安装完整快照已备份到 $BACKUP_DIR（证书/WARP数据在DB与配置目录内，失败自动回滚）"
 }
 restore_rollback() {
-  local exists mode idx path svc enabled active
+  local exists mode idx path svc enabled active _rule
+  # 防火墙类：删除本次新建的 UFW 规则（记录里有、安装前清单没有的）
+  if command -v ufw >/dev/null && [[ -f /etc/3x-ui-oneclick/ufw-rules.txt ]]; then
+    while read -r _rule; do
+      [[ -n "$_rule" ]] || continue
+      grep -qxF "$_rule" "$BACKUP_DIR/ufw-rules-before.txt" 2>/dev/null && continue
+      grep -qxF "$_rule" "$BACKUP_DIR/ufw-before.txt" 2>/dev/null && continue
+      ufw delete allow "$_rule" >/dev/null 2>&1 || true
+    done </etc/3x-ui-oneclick/ufw-rules.txt
+  fi
   systemctl stop x-ui cloudflared >/dev/null 2>&1 || true
   while IFS=$'\t' read -r exists mode idx path; do
     rm -rf "$path"
@@ -1488,7 +1543,7 @@ if [[ "$XUI_MIRROR" != none ]]; then
   else
     _mirror_url="https://github.com/$XUI_MIRROR/releases/download/$XUI_VERSION/$_xui_pkg"
   fi
-  if curl -fL --retry 2 --max-time 300 -o "$TMPDIR_WORK/x-ui.tar.gz" "$_mirror_url" 2>/dev/null; then
+  if curl -fL --connect-timeout 10 --retry 2 --retry-max-time 600 --max-time 300 -o "$TMPDIR_WORK/x-ui.tar.gz" "$_mirror_url" 2>/dev/null; then
     _xui_got=1; log "安装包来自镜像仓库 $XUI_MIRROR"
   else
     warn "镜像仓库拉取失败，回退官方"
@@ -1496,7 +1551,7 @@ if [[ "$XUI_MIRROR" != none ]]; then
 fi
 if [[ "$_xui_got" == 0 ]]; then
   [[ "$XUI_VERSION" != latest ]] || die "官方与镜像都拉不到安装包"
-  curl -fL --retry 3 -o "$TMPDIR_WORK/x-ui.tar.gz" \
+  curl -fL --connect-timeout 10 --max-time 600 --retry 3 --retry-max-time 900 -o "$TMPDIR_WORK/x-ui.tar.gz" \
     "https://github.com/MHSanaei/3x-ui/releases/download/$XUI_VERSION/$_xui_pkg"
 fi
 _sha_ok=0
@@ -1509,7 +1564,7 @@ else
 fi
 for _sha_base in "${_sha_bases[@]}"; do
   [[ "$_sha_base" == *"/none/"* ]] && continue
-  if curl -fsSL --max-time 15 -o "$TMPDIR_WORK/x-ui.tar.gz.sha256" \
+  if curl -fsSL --connect-timeout 10 --max-time 60 --retry 3 --retry-max-time 180 -o "$TMPDIR_WORK/x-ui.tar.gz.sha256" \
        "$_sha_base/$_xui_pkg.sha256" 2>/dev/null; then _sha_ok=1; break; fi
 done
 [[ "$_sha_ok" == 1 ]] \
@@ -2006,14 +2061,14 @@ elif [[ "$MODE" == tunnel ]]; then
   rm -f /etc/3x-ui-oneclick/reused-tunnel
 log "安装 cloudflared"
 mkdir -p --mode=0755 /usr/share/keyrings
-curl -fsSL https://pkg.cloudflare.com/cloudflare-main.gpg \
+curl -fsSL --connect-timeout 10 --max-time 60 --retry 3 --retry-max-time 180 https://pkg.cloudflare.com/cloudflare-main.gpg \
   >/usr/share/keyrings/cloudflare-main.gpg
 echo 'deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main' \
   >/etc/apt/sources.list.d/cloudflared.list
 if ! apt-get update -y || ! apt-get install -y -o Dpkg::Options::=--force-confold cloudflared; then
   warn "apt 源安装 cloudflared 失败，改直装 .deb"
   _cf_arch="amd64"; [[ "$(dpkg --print-architecture)" == arm64 ]] && _cf_arch="arm64"
-  curl -fsSL -o "$TMPDIR_WORK/cloudflared.deb" \
+  curl -fsSL --connect-timeout 10 --max-time 300 --retry 3 --retry-max-time 600 -o "$TMPDIR_WORK/cloudflared.deb" \
     "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-${_cf_arch}.deb"
   dpkg -i "$TMPDIR_WORK/cloudflared.deb" || apt-get install -f -y
 fi
