@@ -15,14 +15,14 @@ curl -fsSL https://raw.githubusercontent.com/hello-y4/3x-ui-oneclick/main/instal
 
 3x-ui 本体由脚本自动拉取最新版官方 release 并校验安装，无需手动下载。
 
-- 安装成功后自动清理残余：/tmp 临时/下载文件、/root 与 /tmp 的 wget 副本（*.sh.1 等）、旧备份目录（xray-node-backup-* / argo-node-backup-*）；汇总、Clash 配置、证书、配置不动
+- 安装成功后自动清理残余：/tmp 临时/下载文件、/root 与 /tmp 的 wget 副本（*.sh.1 等）、旧备份目录（仅自己的 3x-ui-backup-*）；汇总、Clash 配置、证书、配置不动
 
 ## 使用
 
 ```bash
 sudo bash install-3x-ui-dual.sh            # 交互：选菜单后逐项输入
 sudo bash install-3x-ui-dual.sh --dry-run  # 只打印计划
-bash install-3x-ui-dual.sh --self-test     # 本地自检（需 jq）
+bash install-3x-ui-dual.sh --self-test     # 本地自检（需 jq；含 Clash YAML 解析）
 ```
 
 交互项：根域名（回车用 IP）、面板/订阅/节点子域名前缀（自定义或回车随机，纯版不问）、端口（自定义或回车随机）、面板路径/账号/密码、订阅路径、节点模式、REALITY 目标/SNI（默认 aws.amazon.com）、出口、路由、版本、Cloudflare API token、Access 邮箱。
@@ -50,11 +50,11 @@ PORT_MODE=auto CF_API_TOKEN=xxx CF_ZONE_ID=xxx CF_ACCOUNT_ID=xxx \
 ACCESS_EMAIL=you@example.com ASSUME_YES=1 sudo -E bash install-3x-ui-dual.sh
 ```
 
-全部环境变量见脚本头注释（`bash install-3x-ui-dual.sh --help`）。
+全部环境变量见脚本头注释（`bash install-3x-ui-dual.sh --help`），含 `WARP_ENDPOINT`（WARP 端点 IP）。
 
 ## 仍需手动
 
-- 云安全组放行节点端口 TCP+UDP（纯版还要放行面板/订阅端口）
+- 云安全组放行节点端口 TCP+UDP（纯版还要放行面板/订阅端口；本机 ufw 在用时脚本自动放行并记录，卸载时删除；standalone 签证书自动放行 TCP 80）
 - 未给 Cloudflare 权限时：后台建 Tunnel、加两条路由、给面板域名建 Access
 
 ## VPS 系统优化（独立脚本）
