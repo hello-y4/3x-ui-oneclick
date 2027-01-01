@@ -33,6 +33,13 @@ printf ' %s[0-4]%s: ' "$C_GREEN" "$C_RESET"
 read -r choice
 
 uninstall_xui() {
+  if command -v ufw >/dev/null && [ -f /etc/3x-ui-oneclick/ufw-rules.txt ]; then
+    while read -r _rule; do
+      [ -n "$_rule" ] && ufw delete allow "$_rule" >/dev/null 2>&1 || true
+    done </etc/3x-ui-oneclick/ufw-rules.txt
+    rm -f /etc/3x-ui-oneclick/ufw-rules.txt
+    echo "ufw 放行规则已清理"
+  fi
   systemctl disable --now x-ui 2>/dev/null || true
   rm -rf /usr/local/x-ui /etc/x-ui /usr/bin/x-ui /etc/systemd/system/x-ui.service
   # Web UI 的 HTTPS 证书也在 /etc/ssl/node，Web UI 还在时保留证书

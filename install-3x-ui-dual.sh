@@ -62,7 +62,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.29.5"
+SCRIPT_VERSION="2.29.6"
 DRY_RUN=0
 SELF_TEST=0
 for arg in "$@"; do
@@ -83,7 +83,7 @@ cleanup_residuals() {
   [[ -n "${TMPDIR_WORK:-}" ]] && rm -rf "$TMPDIR_WORK"
   rm -f /tmp/install-3x-ui-dual.sh /tmp/install-web.sh /tmp/swap.sh /tmp/ssh_port.sh
   find /root /tmp -maxdepth 1 -type f \( -name '*.sh.[0-9]*' -o -name '*.tar.gz.[0-9]*' -o -name '*.zip.[0-9]*' -o -name '*.deb.[0-9]*' \) -delete 2>/dev/null || true
-  rm -rf /root/xray-node-backup-* /root/argo-node-backup-*
+  rm -rf /root/3x-ui-backup-*
   log "已清理残余临时/备份文件"
 }
 
@@ -323,7 +323,6 @@ dns:
     - captive.apple.com
     - www.msftconnecttest.com
     - dns.msftncsi.com
-    - "+.xmwav.net"
 
   # DNS 引导解析：必须使用 IP，避免 DoH 域名自身出现解析循环
   default-nameserver:
@@ -423,17 +422,14 @@ rules:
   - AND,((NETWORK,TCP),(DST-PORT,5349)),REJECT
 
   # 指定域名直连
-  - DOMAIN-SUFFIX,xmwav.net,DIRECT
   - DOMAIN-SUFFIX,apple.com,DIRECT
   - DOMAIN-SUFFIX,microsoft.com,DIRECT
-  - DOMAIN-SUFFIX,dnshe.com,DIRECT
   
   # 避免被国内规则集误判直连
   - DOMAIN-SUFFIX,browserleaks.com,🚀 节点选择
   
 
   # 国内域名 / 国内 IP 直连
-  - GEOSITE,private,DIRECT
   - GEOSITE,cn,DIRECT
   - GEOSITE,geolocation-cn,DIRECT
   - GEOSITE,category-ai-cn,DIRECT
@@ -457,7 +453,7 @@ YAML
 build_warp_outbound() {
   jq '
     ((.obj // .) | if type == "string" then (fromjson? // {}) else . end) as $r
-    | ($r.endpoint // "162.159.198.2:443") as $ep
+    | (env.WARP_ENDPOINT // $r.endpoint // "162.159.198.2:443") as $ep
     | (if ($ep | startswith("[")) then
          {host: ($ep | capture("^\\[(?<h>[^]]+)\\](:(?<p>[0-9]+))?$").h),
           port: (($ep | capture("^\\[[^]]+\\](:(?<p>[0-9]+))?$").p // "443") | tonumber)}
@@ -575,6 +571,15 @@ if [[ "$SELF_TEST" == 1 ]]; then
       and .[1] == {hostname:"mb.example.com",service:"http://localhost:22222"}
       and .[2] == {hostname:"sub.example.com",service:"http://localhost:22221"}
       and .[3].service == "http_status:404"' >/dev/null
+  if python3 -c 'import yaml' 2>/dev/null; then
+    build_clash_rules_yaml >"$_warp_tmp"
+    python3 -c 'import yaml,sys; yaml.safe_load(open(sys.argv[1]))' "$_warp_tmp" \
+      || die "self-test 失败：Clash 分流 YAML 解析"
+    rm -f "$_warp_tmp"
+    log "self-test Clash YAML 解析通过"
+  else
+    warn "self-test 无 PyYAML，跳过 YAML 解析"
+  fi
   bash -n "$0"
   log "self-test 通过：入站 JSON、完整路由、Geodata 自动更新、Clash 分流、warp-masque 出站、复用 Tunnel 路由合并、语法均正常"
   exit 0
@@ -1126,6 +1131,14 @@ if [[ "$MODE" == tunnel && -n "${CF_API_TOKEN:-}" && -n "${CF_ACCOUNT_ID:-}" ]];
   fi
 fi
 
+ACME_STANDALONE=0
+ensure_ufw_80() {
+  ACME_STANDALONE=1
+  if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
+    ufw allow 80/tcp >/dev/null 2>&1 || true
+    log "ufw 已放行 TCP 80（证书验证与续期）"
+  fi
+}
 # ---------- 节点证书（acme.sh + DNS 验证 / IP 自签） ----------
 if [[ "$IP_MODE" == 1 ]]; then
   mkdir -p /etc/ssl/node
@@ -1149,6 +1162,7 @@ if [[ "$IP_MODE" == 1 ]]; then
   if [[ -x /root/.acme.sh/acme.sh ]]; then
     /root/.acme.sh/acme.sh --set-default-ca --server letsencrypt >/dev/null 2>&1 || true
     # 已有未到期证书时 --issue 提示 Add '--force' 并返回非零，直接安装已有证书
+    ensure_ufw_80
     /root/.acme.sh/acme.sh --issue --server letsencrypt \
       --certificate-profile shortlived --days 3 \
       -d "$PUBLIC_IP" --standalone --keylength ec-384 || true
@@ -1183,6 +1197,7 @@ elif [[ "$IP_MODE" == 0 && ( -n "${CF_API_TOKEN:-}" || "$MODE" == pure ) ]]; the
   /root/.acme.sh/acme.sh --set-default-ca --server letsencrypt
   export CF_Token="${CF_API_TOKEN:-}" CF_Zone_ID="${CF_ZONE_ID:-}"
     if [[ "$MODE" == pure && -z "${CF_API_TOKEN:-}" ]]; then
+      ensure_ufw_80
       /root/.acme.sh/acme.sh --issue --standalone -d "$DOMAIN" \
       || [[ -f "/root/.acme.sh/$DOMAIN/fullchain.cer" || -f "/root/.acme.sh/${DOMAIN}_ecc/fullchain.cer" ]] \
       || die "证书签发失败，检查域名指向本机且 80 端口放行"
@@ -1811,4 +1826,20 @@ echo
 cat "$SUMMARY"
 log "部署完成"
 
+if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
+  mkdir -p /etc/3x-ui-oneclick
+  {
+    [[ "$NEED_XHTTP" == 1 ]] && echo "$NODE_PORT/tcp"
+    [[ "$NEED_HY2" == 1 ]] && echo "$NODE_PORT/udp"
+    if [[ "$MODE" == pure ]]; then
+      echo "$PANEL_PORT/tcp"
+      echo "$SUB_PORT/tcp"
+    fi
+    [[ "${ACME_STANDALONE:-0}" == 1 ]] && echo "80/tcp"
+  } >/etc/3x-ui-oneclick/ufw-rules.txt || true
+  while read -r _rule; do
+    [[ -n "$_rule" ]] && ufw allow "$_rule" >/dev/null 2>&1 || true
+  done </etc/3x-ui-oneclick/ufw-rules.txt
+  log "ufw 已放行节点端口"
+fi
 cleanup_residuals
