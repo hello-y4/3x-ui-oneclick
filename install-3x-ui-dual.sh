@@ -22,6 +22,7 @@
 #   sudo bash install-3x-ui-dual.sh            # 先选菜单，再交互输入
 #   sudo bash install-3x-ui-dual.sh --dry-run  # 只打印计划
 #   bash install-3x-ui-dual.sh --self-test     # 本地自检（需 jq）
+#   bash install-3x-ui-dual.sh --self-test-scenarios  # dry-run 场景矩阵自检
 # 无人值守示例：
 #   MODE=tunnel DOMAIN=example.com TUNNEL_TOKEN=xxx CF_API_TOKEN=xxx \
 #   CF_ZONE_ID=xxx ASSUME_YES=1 sudo -E bash install-3x-ui-dual.sh
@@ -62,13 +63,15 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.29.10"
+SCRIPT_VERSION="2.29.11"
 DRY_RUN=0
 SELF_TEST=0
+SELF_TEST_SCENARIOS=0
 for arg in "$@"; do
   case "$arg" in
     --dry-run) DRY_RUN=1 ;;
     --self-test) SELF_TEST=1 ;;
+    --self-test-scenarios) SELF_TEST_SCENARIOS=1 ;;
     -h|--help) sed -n '2,50p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "未知参数: $arg（--help 查看用法）" >&2; exit 2 ;;
   esac
@@ -107,6 +110,31 @@ ufw_rule_exists() { # $1=端口/协议 如 443/tcp
 }
 # 证书复用前查有效期：至少还剩 1 天才复用
 cert_still_valid() { [[ -f "$1" ]] && openssl x509 -checkend 86400 -noout -in "$1" >/dev/null 2>&1; }
+# acme.sh 固定版本安装：下载官方 release tarball，校验包内含 acme.sh 再装（不编造哈希）
+ACME_VERSION="${ACME_VERSION:-3.1.8}"
+install_acme() { # $1=邮箱(可空)；已装则跳过；失败返回非零
+  [[ -x /root/.acme.sh/acme.sh ]] && return 0
+  local _url="https://github.com/acmesh-official/acme.sh/archive/refs/tags/${ACME_VERSION}.tar.gz"
+  local _tmp; _tmp="$(mktemp -d)" || return 1
+  log "安装 acme.sh $ACME_VERSION（来源 $_url）"
+  if ! curl -fsSL --retry 3 -o "$_tmp/acme.tar.gz" "$_url"; then
+    warn "acme.sh $ACME_VERSION 下载失败（$_url）"; rm -rf "$_tmp"; return 1
+  fi
+  if ! tar -tzf "$_tmp/acme.tar.gz" | grep -qE '(^|/)acme\.sh$'; then
+    warn "acme.sh 安装包结构异常（包内无 acme.sh），已停止"; rm -rf "$_tmp"; return 1
+  fi
+  tar -xzf "$_tmp/acme.tar.gz" -C "$_tmp" || { rm -rf "$_tmp"; return 1; }
+  local _dir="$_tmp/acme.sh-${ACME_VERSION}"
+  [[ -f "$_dir/acme.sh" ]] || _dir="$(dirname "$(find "$_tmp" -maxdepth 2 -name acme.sh | head -1)")"
+  if [[ -n "${1:-}" ]]; then
+    (cd "$_dir" && ./acme.sh --install -m "$1" --home /root/.acme.sh --no-cron >/dev/null) || { rm -rf "$_tmp"; return 1; }
+  else
+    (cd "$_dir" && ./acme.sh --install --home /root/.acme.sh --no-cron >/dev/null) || { rm -rf "$_tmp"; return 1; }
+  fi
+  rm -rf "$_tmp"
+  [[ -x /root/.acme.sh/acme.sh ]] || return 1
+  log "acme.sh 已安装：$(/root/.acme.sh/acme.sh --version 2>/dev/null | head -1)（固定版本 $ACME_VERSION）"
+}
 
 # 交互界面配色（非终端输出时自动关闭，不污染日志）
 if [[ -t 1 ]]; then
@@ -557,6 +585,36 @@ detect_existing_tunnel_id() {
     | grep -oiE "(tunnelID|Tunnel ID)[= :]+$uuid_re" | grep -oiE "$uuid_re" | tail -1 || true
 }
 
+if [[ "$SELF_TEST_SCENARIOS" == 1 ]]; then
+  # dry-run 场景矩阵：pure/tunnel × both/xhttp/hy2 × warp/direct 抽样，断言计划输出
+  _scen_fail=0
+  run_scenario() { # $1=名称 $2=期望子串
+    local _name="$1" _expect="$2"
+    local _out
+    _out="$(env -i PATH="$PATH" HOME="${HOME:-/root}" \
+      MODE="${_SCEN_MODE}" DOMAIN=example.com PANEL_SUB=mb SUB_SUB=sub NODE_SUB=node \
+      PANEL_PORT=22222 SUB_PORT=22221 NODE_PORT=443 NODE_MODE="${_SCEN_NODE}" \
+      WARP_MODE="${_SCEN_WARP}" ROUTING_MODE=full XUI_VERSION=latest \
+      ACME_EMAIL=admin@example.com \
+      bash "$0" --dry-run </dev/null 2>&1)" || { warn "场景失败（退出非零）: $_name"; _scen_fail=1; return; }
+    if ! grep -qF "$_expect" <<<"$_out"; then
+      warn "场景失败（计划缺「$_expect」）: $_name"; _scen_fail=1; return
+    fi
+    grep -q 'dry-run：未改动系统' <<<"$_out" || { warn "场景失败（非 dry-run）: $_name"; _scen_fail=1; return; }
+    log "场景通过: $_name"
+  }
+  _SCEN_MODE=pure   _SCEN_NODE=both  _SCEN_WARP=warp-masque run_scenario "pure+both+warp" "模式 both"
+  _SCEN_MODE=pure   _SCEN_NODE=xhttp _SCEN_WARP=direct     run_scenario "pure+xhttp+direct" "VPS 直连"
+  _SCEN_MODE=pure   _SCEN_NODE=hy2   _SCEN_WARP=warp-masque run_scenario "pure+hy2+warp" "模式 hy2"
+  _SCEN_MODE=tunnel _SCEN_NODE=both  _SCEN_WARP=warp-masque run_scenario "tunnel+both+warp" "Tunnel 版"
+  _SCEN_MODE=tunnel _SCEN_NODE=xhttp _SCEN_WARP=direct     run_scenario "tunnel+xhttp+direct" "模式 xhttp"
+  _SCEN_MODE=tunnel _SCEN_NODE=hy2   _SCEN_WARP=direct     run_scenario "tunnel+hy2+direct" "模式 hy2"
+  [[ "$_scen_fail" == 0 ]] || die "self-test-scenarios 有场景失败"
+  log "self-test-scenarios 通过：6 个 dry-run 场景计划均正确"
+  warn "需真机验证（本矩阵不覆盖）：首次/重复安装、端口变更、关闭订阅、WARP/direct 切换实连、证书续期失败、卸载后重装"
+  exit 0
+fi
+
 if [[ "$SELF_TEST" == 1 ]]; then
   command -v jq >/dev/null || die "self-test 需要 jq"
   CLIENT_UUID="00000000-0000-4000-8000-000000000000" SUB_ID="testsubid1234567"
@@ -630,6 +688,13 @@ if [[ "$SELF_TEST" == 1 ]]; then
   grep -q '.rollback-ready' "$0" || die "self-test 失败：缺真回滚备份"
   grep -q 'valid_ipv4' "$0" || die "self-test 失败：PUBLIC_IP 应严格校验"
   grep -q 'cloudflared.list.bak' "$0" || die "self-test 失败：apt 源应备份禁用不删除"
+  grep -q 'ACME_VERSION=' "$0" || die "self-test 失败：acme.sh 应固定版本"
+  grep -q 'acmesh-official/acme.sh/archive/refs/tags' "$0" \
+    || die "self-test 失败：acme.sh 应下载官方 release tarball"
+  if grep -q 'get[.]acme[.]sh' "$0"; then
+    die "self-test 失败：不应再 curl | sh 装 acme.sh"
+  fi
+  grep -q 'self-test-scenarios' "$0" || die "self-test 失败：缺场景矩阵自检"
   bash -n "$0"
   log "self-test 通过：入站 JSON、完整路由、Geodata 自动更新、Clash 分流、warp-masque 出站、复用 Tunnel 路由合并、语法均正常"
   exit 0
@@ -1259,14 +1324,8 @@ if [[ "$IP_MODE" == 1 ]]; then
   mkdir -p /etc/ssl/node
   _ip_cert_ok=0
   log "申请 Lets Encrypt IP 证书（$PUBLIC_IP，shortlived 约 6 天，80 端口验证）"
-  if [[ ! -x /root/.acme.sh/acme.sh ]]; then
-    # IP 模式邮箱不能是 admin@IP（LE 报 invalidContact），没填邮箱就无邮箱安装
-    if [[ -n "${ACME_EMAIL:-}" ]]; then
-      curl -fsSL https://get.acme.sh | sh -s "email=$ACME_EMAIL" || true
-    else
-      curl -fsSL https://get.acme.sh | sh || true
-    fi
-  fi
+  # IP 模式邮箱不能是 admin@IP（LE 报 invalidContact），没填邮箱就无邮箱安装
+  install_acme "${ACME_EMAIL:-}" || true
   /root/.acme.sh/acme.sh --install-cronjob >/dev/null 2>&1 || true
   # 清掉旧版本存下的 admin@IP 无效邮箱（LE invalidContact）
   if [[ -d /root/.acme.sh ]]; then
@@ -1306,9 +1365,7 @@ elif [[ "$IP_MODE" == 0 && ( -n "${CF_API_TOKEN:-}" || "$MODE" == pure ) ]]; the
   else
     log "签发通配证书 *.$DOMAIN（DNS 验证）"
   fi
-  if [[ ! -x /root/.acme.sh/acme.sh ]]; then
-    curl -fsSL https://get.acme.sh | sh -s "email=$ACME_EMAIL"
-  fi
+  install_acme "$ACME_EMAIL" || die "acme.sh 安装失败"
   /root/.acme.sh/acme.sh --install-cronjob >/dev/null 2>&1 || true
   /root/.acme.sh/acme.sh --set-default-ca --server letsencrypt
   export CF_Token="${CF_API_TOKEN:-}" CF_Zone_ID="${CF_ZONE_ID:-}"
