@@ -42,6 +42,10 @@ uninstall_xui() {
   fi
   systemctl disable --now x-ui 2>/dev/null || true
   rm -rf /usr/local/x-ui /etc/x-ui /usr/bin/x-ui /etc/systemd/system/x-ui.service
+  # 恢复安装前被接管的原 unit（持久备份）
+  if [ -f /etc/3x-ui-oneclick/unit-backup/x-ui.service.orig ]; then
+    cp -a /etc/3x-ui-oneclick/unit-backup/x-ui.service.orig /etc/systemd/system/x-ui.service && echo "已恢复安装前的 x-ui.service"
+  fi
   # Web UI 的 HTTPS 证书也在 /etc/ssl/node，Web UI 还在时保留证书
   if [ -f /etc/systemd/system/3x-ui-web.service ]; then
     echo "保留 /etc/ssl/node（Web UI HTTPS 证书）"
@@ -62,6 +66,9 @@ uninstall_cloudflared() {
   systemctl disable --now cloudflared 2>/dev/null || true
   cloudflared service uninstall 2>/dev/null || true
   rm -rf /etc/cloudflared /root/.cloudflared
+  if [ -f /etc/3x-ui-oneclick/unit-backup/cloudflared.service.orig ]; then
+    cp -a /etc/3x-ui-oneclick/unit-backup/cloudflared.service.orig /etc/systemd/system/cloudflared.service && echo "已恢复安装前的 cloudflared.service"
+  fi
   rm -f /etc/apt/sources.list.d/cloudflared.list
   printf '%s[+]%s cloudflared 已卸载\n' "$C_GREEN" "$C_RESET"
 }
