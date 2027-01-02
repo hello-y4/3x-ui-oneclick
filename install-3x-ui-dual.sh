@@ -64,7 +64,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.29.18"
+SCRIPT_VERSION="2.29.19"
 DRY_RUN=0
 SELF_TEST=0
 SELF_TEST_SCENARIOS=0
@@ -105,7 +105,19 @@ valid_ipv4() {
     local o; for o in "${BASH_REMATCH[@]:1:4}"; do (( o <= 255 )) || return 1; done
   fi
 }
-valid_domain() { [[ "$1" =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$ ]]; }
+valid_label() { # 单个 DNS label：1-63 字符，首尾字母数字，中间可连字符
+  [[ ${#1} -ge 1 && ${#1} -le 63 && "$1" =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$ ]]
+}
+valid_domain() { # 完整域名：总长<=253、至少两段、每段合法 label、TLD 非纯数字且>=2
+  local _d="$1" _label
+  [[ ${#_d} -ge 4 && ${#_d} -le 253 && "$_d" == *.* ]] || return 1
+  local -a _parts=()
+  IFS='.' read -ra _parts <<<"$_d"
+  (( ${#_parts[@]} >= 2 )) || return 1
+  for _label in "${_parts[@]}"; do valid_label "$_label" || return 1; done
+  local _tld="${_parts[-1]}"
+  [[ ${#_tld} -ge 2 && ! "$_tld" =~ ^[0-9]+$ ]]
+}
 # UFW 规则是否已存在（用户原有规则不记录、卸载不删）
 ufw_rule_exists() { # $1=端口/协议 如 443/tcp
   command -v ufw >/dev/null || return 1
@@ -598,16 +610,31 @@ detect_existing_tunnel_id() {
 # 必须在任何模式分支之前定义：曾有版本把回滚函数包进条件分支，
 # 普通安装时 declare -F 找不到、EXIT 入口只能警告不回滚（假修复）。
 on_exit() {
-  local _rc=$?
+  local _rc=$? _rb_rc=0
   trap - EXIT ERR INT TERM
   if [[ $_rc -ne 0 && "${INSTALL_ARMED:-0}" == 1 && "${INSTALL_DONE:-0}" == 0 && "${ROLLBACK_DONE:-0}" == 0 ]]; then
     ROLLBACK_DONE=1
-    # on_install_error 在快照函数之后才定义；快照阶段 die 时它还不存在，此时系统未改动，只提示
     if declare -F on_install_error >/dev/null; then
-      on_install_error "${FAIL_LINE:-未知}" "$_rc"
+      on_install_error "${FAIL_LINE:-未知}" "$_rc" || _rb_rc=$?
     else
       warn "安装在回滚机制就绪前失败（退出码 $_rc），系统未改动"
     fi
+  fi
+  if [[ $_rb_rc -ne 0 ]]; then
+    # 回滚未完全成功：保留快照供人工二次恢复，不删 TMPDIR_WORK/BACKUP_DIR。
+    # 先清掉临时目录里的凭据文件（token/cookie/密码），只留恢复所需清单。
+    if [[ -n "${TMPDIR_WORK:-}" && -d "$TMPDIR_WORK" ]]; then
+      rm -f "$TMPDIR_WORK/cf-curl.cfg" "$TMPDIR_WORK/cookies.txt" "$TMPDIR_WORK/login.json" \
+        "$TMPDIR_WORK/warp-reg.json" "$TMPDIR_WORK/warp-outbound.json" \
+        "$TMPDIR_WORK/settings.json" "$TMPDIR_WORK/settings-clean.json" \
+        "$TMPDIR_WORK/settings-new.json" "$TMPDIR_WORK/settings-resp.json"
+      chmod 700 "$TMPDIR_WORK" 2>/dev/null || true
+      warn "回滚未完全成功，快照已保留：临时清单 $TMPDIR_WORK（凭据文件已清）${BACKUP_DIR:+，完整备份 $BACKUP_DIR}；人工恢复确认后再手动删除"
+    elif [[ -n "${BACKUP_DIR:-}" ]]; then
+      warn "回滚未完全成功，完整备份已保留：$BACKUP_DIR；人工恢复确认后再手动删除"
+    fi
+    cleanup_extra_tmp
+    exit "$_rc"
   fi
   cleanup_extra_tmp
   [[ -n "${TMPDIR_WORK:-}" && "$TMPDIR_WORK" == /tmp/tmp.* ]] && rm -rf "$TMPDIR_WORK"
@@ -672,6 +699,15 @@ restore_rollback() {
   local -a RB_FAILURES=()
   rb_fail() { RB_FAILURES+=("$1"); warn "回滚失败: $1"; }
   rb_run() { local _desc="$1"; shift; "$@" >/dev/null 2>&1 || rb_fail "$_desc"; }
+  # WARP pending 是远端已注册设备的中间状态，不随配置目录回滚删除（否则成孤儿设备）
+  local _pending_keep=""
+  if [[ -f /etc/3x-ui-oneclick/warp-reg-pending.json ]]; then
+    if cp -a /etc/3x-ui-oneclick/warp-reg-pending.json "$BACKUP_DIR/warp-reg-pending.keep" 2>/dev/null; then
+      chmod 600 "$BACKUP_DIR/warp-reg-pending.keep"; _pending_keep=1
+    else
+      rb_fail "保存 WARP pending 中间状态"
+    fi
+  fi
   # 防火墙类：先把本次规则清单存独立文件（manifest 恢复会删/还原 ufw-rules.txt，顺序不能反）
   cp -a /etc/3x-ui-oneclick/ufw-rules.txt "$BACKUP_DIR/ufw-rules-this-run.txt" 2>/dev/null || : >"$BACKUP_DIR/ufw-rules-this-run.txt"
   if command -v ufw >/dev/null && [[ -s "$BACKUP_DIR/ufw-rules-this-run.txt" ]]; then
@@ -747,6 +783,15 @@ restore_rollback() {
     if [[ -n "$_cron_left" ]]; then printf '%s\n' "$_cron_left" | crontab - 2>/dev/null || rb_fail "摘除 acme cron 行"
     else crontab -r 2>/dev/null || rb_fail "删除本次新建 root crontab"; fi
   fi
+  if [[ -n "$_pending_keep" ]]; then
+    mkdir -p /etc/3x-ui-oneclick 2>/dev/null || true
+    if cp -a "$BACKUP_DIR/warp-reg-pending.keep" /etc/3x-ui-oneclick/warp-reg-pending.json 2>/dev/null; then
+      chmod 600 /etc/3x-ui-oneclick/warp-reg-pending.json
+      warn "WARP 注册中间状态已保留 /etc/3x-ui-oneclick/warp-reg-pending.json（下次重跑复用，不重复注册）"
+    else
+      rb_fail "恢复 WARP pending 到 /etc/3x-ui-oneclick（副本在 $BACKUP_DIR/warp-reg-pending.keep）"
+    fi
+  fi
   if (( ${#RB_FAILURES[@]} > 0 )); then
     warn "回滚有 ${#RB_FAILURES[@]} 项失败（备份保留在 $BACKUP_DIR，手动处理）："
     printf '  - %s\n' "${RB_FAILURES[@]}" >&2
@@ -755,40 +800,55 @@ restore_rollback() {
   log "回滚各项恢复均成功"
 }
 restore_dns_before() {
-  # DNS 原记录恢复：原有记录 PUT 回原值；本次新建且仍指向本机 IP 的 DELETE
+  # DNS 原记录恢复：原有记录 PUT 回原值；本次新建 DELETE。任一失败返回非零，
+  # 调用方据此保留快照（dns-before.tsv 在 TMPDIR_WORK 内）供人工二次恢复。
   [[ -n "${CF_API_TOKEN:-}" && -f "${TMPDIR_WORK:-}/dns-before.tsv" ]] || return 0
   declare -F cf_api >/dev/null || return 0
-  local _h _id _content _ttl _proxied
-  while IFS=$'\t' read -r _h _id _content _ttl _proxied; do
+  local _h _id _content _ttl _proxied _type _fails=0 _resp
+  while IFS=$'	' read -r _h _id _content _ttl _proxied _type; do
     [[ -n "$_h" ]] || continue
+    _type="${_type:-A}"
     if [[ "$_id" == created:* ]]; then
-      cf_api DELETE "/zones/$CF_ZONE_ID/dns_records/${_id#created:}" >/dev/null 2>&1 \
-        && warn "DNS A 记录 $_h 为本次新建（${_id#created:}），已删除" \
-        || warn "DNS A 记录 $_h 本次新建删除失败，手动到 Cloudflare 删除 id=${_id#created:}"
+      _resp="$(cf_api DELETE "/zones/$CF_ZONE_ID/dns_records/${_id#created:}" 2>/dev/null)" \
+        && jq -e '.success == true' <<<"$_resp" >/dev/null 2>&1 \
+        && warn "DNS $_type 记录 $_h 为本次新建（${_id#created:}），已删除" \
+        || { warn "DNS $_type 记录 $_h 本次新建删除失败，手动到 Cloudflare 删除 id=${_id#created:}"; _fails=$((_fails+1)); }
     elif [[ -n "$_id" ]]; then
-      jq -n --arg name "$_h" --arg content "$_content" --argjson ttl "${_ttl:-1}" \
+      jq -n --arg type "$_type" --arg name "$_h" --arg content "$_content" --argjson ttl "${_ttl:-1}" \
         --argjson proxied "${_proxied:-false}" \
-        '{type:"A",name:$name,content:$content,ttl:$ttl,proxied:$proxied}' >"$TMPDIR_WORK/dns-restore.json"
-      cf_api PUT "/zones/$CF_ZONE_ID/dns_records/$_id" "$TMPDIR_WORK/dns-restore.json" >/dev/null 2>&1 \
-        && warn "DNS A 记录 $_h 已恢复原值 $_content" \
-        || warn "DNS A 记录 $_h 恢复原值失败，手动到 Cloudflare 核对（原 $_content）"
+        '{type:$type,name:$name,content:$content,ttl:$ttl,proxied:$proxied}' >"$TMPDIR_WORK/dns-restore.json"
+      _resp="$(cf_api PUT "/zones/$CF_ZONE_ID/dns_records/$_id" "$TMPDIR_WORK/dns-restore.json" 2>/dev/null)" \
+        && jq -e '.success == true' <<<"$_resp" >/dev/null 2>&1 \
+        && warn "DNS $_type 记录 $_h 已恢复原值 $_content" \
+        || { warn "DNS $_type 记录 $_h 恢复原值失败，手动到 Cloudflare 核对（原 $_content）"; _fails=$((_fails+1)); }
     else
-      local _now_id _now_content
-      _now_id="$(cf_api GET "/zones/$CF_ZONE_ID/dns_records?type=A&name=$_h" 2>/dev/null | jq -r '.result[0].id // empty' 2>/dev/null || true)"
-      _now_content="$(cf_api GET "/zones/$CF_ZONE_ID/dns_records?type=A&name=$_h" 2>/dev/null | jq -r '.result[0].content // empty' 2>/dev/null || true)"
-      if [[ -n "$_now_id" && "$_now_content" == "${PUBLIC_IP:-}" ]]; then
-        cf_api DELETE "/zones/$CF_ZONE_ID/dns_records/$_now_id" >/dev/null 2>&1 \
-          && warn "DNS A 记录 $_h 为本次新建，已删除" \
-          || warn "DNS A 记录 $_h 本次新建删除失败，手动到 Cloudflare 删除"
+      # 原无记录、且没登记 created id（POST 结果不确定时）：重查，指向本次目标才删
+      local _now _now_id _now_content _expect="${PUBLIC_IP:-}"
+      [[ "$_type" == CNAME ]] && _expect="${TUNNEL_ID:-}.cfargotunnel.com"
+      _now="$(cf_api GET "/zones/$CF_ZONE_ID/dns_records?type=$_type&name=$_h" 2>/dev/null)" || _now=""
+      if [[ -z "$_now" ]] || ! jq -e '.success == true' <<<"$_now" >/dev/null 2>&1; then
+        warn "DNS $_type 记录 $_h 回滚重查失败，无法确认是否本次新建，手动到 Cloudflare 核对"
+        _fails=$((_fails+1)); continue
+      fi
+      _now_id="$(jq -r '.result[0].id // empty' <<<"$_now")"
+      _now_content="$(jq -r '.result[0].content // empty' <<<"$_now")"
+      if [[ -n "$_now_id" && "$_now_content" == "$_expect" ]]; then
+        _resp="$(cf_api DELETE "/zones/$CF_ZONE_ID/dns_records/$_now_id" 2>/dev/null)" \
+          && jq -e '.success == true' <<<"$_resp" >/dev/null 2>&1 \
+          && warn "DNS $_type 记录 $_h 为本次新建，已删除" \
+          || { warn "DNS $_type 记录 $_h 本次新建删除失败，手动到 Cloudflare 删除 id=$_now_id"; _fails=$((_fails+1)); }
+      elif [[ -n "$_now_id" ]]; then
+        warn "DNS $_type 记录 $_h 现值 $_now_content 非本次目标 $_expect，保留不动"
       fi
     fi
   done <"$TMPDIR_WORK/dns-before.tsv"
+  (( _fails == 0 ))
 }
 on_install_error() {
-  local line="$1" rc="${2:-1}"
+  local line="$1" rc="${2:-1}" _fails=0
   set +e
   warn "脚本在第 $line 行出错（退出码 $rc），已停止。修复后可重跑（已有安装需 RECONFIGURE=1）"
-  restore_dns_before
+  restore_dns_before || _fails=$((_fails+1))
   if [[ -n "${BACKUP_DIR:-}" && -f "$BACKUP_DIR/.rollback-ready" ]]; then
     warn "回滚旧安装完整快照（备份 $BACKUP_DIR）…"
     if restore_rollback; then
@@ -797,10 +857,15 @@ on_install_error() {
         || warn "回滚完成但 x-ui 未运行（原状态或需手动查 systemctl status x-ui），备份在 $BACKUP_DIR"
     else
       warn "回滚未完全成功，失败清单见上，备份在 $BACKUP_DIR"
+      _fails=$((_fails+1))
     fi
+  elif [[ -n "${BACKUP_DIR:-}" ]]; then
+    warn "快照未完成（备份不完整），不执行不完整回滚；备份目录 $BACKUP_DIR 保留，可能残留半成品，修复后重跑或用卸载脚本清理"
+    _fails=$((_fails+1))
   else
-    warn "快照未完成（系统尚未被改动或备份不完整），不执行不完整回滚；备份目录 ${BACKUP_DIR:-无}，可能残留半成品，修复后重跑或用卸载脚本清理"
+    warn "快照未开始（系统尚未被改动），无需回滚"
   fi
+  (( _fails == 0 ))
 }
 if [[ "$SELF_TEST_LIFECYCLE" == 1 ]]; then
   # 真机生命周期清单 + 只读检查（不改系统）：在已安装的 VPS 上跑
@@ -827,6 +892,10 @@ fi
 if [[ "$SELF_TEST_SCENARIOS" == 1 ]]; then
   # dry-run 场景矩阵：pure/tunnel × both/xhttp/hy2 × warp/direct 抽样，断言计划输出
   _scen_fail=0; _scen_pid=""; _scen_tmp=""
+  # 总超时：单场景 12s 之外再设整体上限（默认 90s），防整套测试无限拖
+  _scen_total="${SCEN_TOTAL_TIMEOUT:-90}"
+  [[ "$_scen_total" =~ ^[0-9]+$ ]] && (( _scen_total >= 1 )) || die "SCEN_TOTAL_TIMEOUT 应为正整数秒"
+  _scen_deadline=$(( SECONDS + _scen_total ))
   _scen_cleanup() { [[ -n "${_scen_pid:-}" ]] && kill "$_scen_pid" 2>/dev/null; [[ -n "${_scen_pid:-}" ]] && wait "$_scen_pid" 2>/dev/null; [[ -n "${_scen_tmp:-}" ]] && rm -f "$_scen_tmp"; return 0; }
   trap '_scen_cleanup; exit 130' INT TERM
   trap '_scen_cleanup' EXIT
@@ -834,7 +903,12 @@ if [[ "$SELF_TEST_SCENARIOS" == 1 ]]; then
     local _name="$1" _expect="$2"
     local _out
     local _tmp_out; _tmp_out="$(mktemp)"; _scen_tmp="$_tmp_out"
-    timeout 12s env -i PATH="$PATH" HOME="${HOME:-/root}" \
+    local _remain=$(( _scen_deadline - SECONDS ))
+    if (( _remain <= 0 )); then
+      warn "场景失败（总超时 ${_scen_total}s）: $_name"; rm -f "$_tmp_out"; _scen_tmp=""; _scen_fail=1; return
+    fi
+    local _t=12; (( _remain < _t )) && _t="$_remain"
+    timeout "${_t}s" env -i PATH="$PATH" HOME="${HOME:-/root}" \
       MODE="${_SCEN_MODE}" DOMAIN=example.com PANEL_SUB=mb SUB_SUB=sub NODE_SUB=node \
       PANEL_PORT=22222 SUB_PORT=22221 NODE_PORT=443 NODE_MODE="${_SCEN_NODE}" \
       WARP_MODE="${_SCEN_WARP}" ROUTING_MODE=full XUI_VERSION=latest \
@@ -844,7 +918,7 @@ if [[ "$SELF_TEST_SCENARIOS" == 1 ]]; then
     local _rc=0; wait "$_pid" || _rc=$?
     _scen_pid=""
     if [[ $_rc -ne 0 ]]; then
-      [[ $_rc -eq 124 ]] && warn "场景失败（超时12s）: $_name" || warn "场景失败（退出码 $_rc）: $_name"
+      [[ $_rc -eq 124 ]] && warn "场景失败（超时 ${_t}s/总上限 ${_scen_total}s）: $_name" || warn "场景失败（退出码 $_rc）: $_name"
       rm -f "$_tmp_out"; _scen_fail=1; return
     fi
     _out="$(cat "$_tmp_out")"; rm -f "$_tmp_out"; _scen_tmp=""
@@ -995,6 +1069,32 @@ if [[ "$SELF_TEST" == 1 ]]; then
   grep -q 'ufw-before.txt' "$0" || die "self-test 失败：回滚应记防火墙清单"
   grep -q 'self-test-lifecycle' "$0" || die "self-test 失败：缺生命周期自检"
   grep -q -- '--connect-timeout 10 --max-time 600' "$0" || die "self-test 失败：下载应统一超时"
+  # 域名校验行为测试（非字符串断言）
+  valid_domain example.com || die "self-test 失败：valid_domain 应接受 example.com"
+  valid_domain a-b.example.co.uk || die "self-test 失败：valid_domain 应接受多级域名"
+  valid_domain "-bad.example.com" 2>/dev/null && die "self-test 失败：valid_domain 应拒绝连字符开头 label"
+  valid_domain bad-.example.com && die "self-test 失败：valid_domain 应拒绝连字符结尾 label"
+  valid_domain example.123 && die "self-test 失败：valid_domain 应拒绝纯数字 TLD"
+  valid_domain "a..example.com" && die "self-test 失败：valid_domain 应拒绝空 label"
+  valid_domain "$(printf 'a%.0s' $(seq 1 64)).example.com" && die "self-test 失败：valid_domain 应拒绝 >63 label"
+  valid_label "$(printf 'a%.0s' $(seq 1 63))" || die "self-test 失败：valid_label 应接受 63 字符"
+  # 回滚失败保留快照行为测试：on_install_error 返回非零时 TMPDIR_WORK 不被删
+  _retain_tmp="$(mktemp -d)"; echo keep >"$_retain_tmp/dns-before.tsv"
+  (
+    TMPDIR_WORK="$_retain_tmp"; INSTALL_ARMED=1; INSTALL_DONE=0; ROLLBACK_DONE=0; FAIL_LINE=""
+    on_install_error() { return 1; }
+    trap on_exit EXIT
+    exit 1
+  ) 2>/dev/null || true
+  [[ -f "$_retain_tmp/dns-before.tsv" ]] || die "self-test 失败：回滚失败应保留快照目录"
+  rm -rf "$_retain_tmp"
+  grep -q '快照已保留' "$0" || die "self-test 失败：回滚失败应保留快照并打印路径"
+  grep -q 'unit-backup' "$0" || die "self-test 失败：unit 接管应持久备份"
+  grep -q 'service.state' "$0" || die "self-test 失败：unit 接管应记录原状态"
+  grep -q 'A 记录复查' "$0" || die "self-test 失败：DNS 修改后应复查"
+  grep -q '重查远端状态' "$0" || die "self-test 失败：DNS POST 失败应重查"
+  grep -q 'WARP 注册中间状态持久化失败，已停止' "$0" || die "self-test 失败：WARP pending 保存失败应停"
+  grep -q 'SCEN_TOTAL_TIMEOUT' "$0" || die "self-test 失败：场景测试应有总超时"
   bash -n "$0"
   log "self-test 通过：入站 JSON、完整路由、Geodata 自动更新、Clash 分流、warp-masque 出站、复用 Tunnel 路由合并、语法均正常"
   exit 0
@@ -1075,7 +1175,7 @@ fi
 prompt_sub_required() { # $1=变量名 $2=提示（自定义填，回车随机）
   local var="$1" text="$2" val=""
   if [[ -n "${!var:-}" ]]; then
-    [[ "${!var}" =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$ ]] || die "子域名前缀格式不对: ${!var}"
+    valid_label "${!var}" || die "子域名前缀格式不对: ${!var}"
     return
   fi
   if [[ -t 0 ]]; then
@@ -1091,7 +1191,7 @@ prompt_sub_required() { # $1=变量名 $2=提示（自定义填，回车随机�
     [[ "$val" =~ ^[0-9] ]] && val="a${val:1}"
     printf '      %s→ 随机前缀: %s%s\n' "$C_GREEN" "$val" "$C_RESET"
   fi
-  [[ "$val" =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$ ]] || die "子域名前缀格式不对: $val"
+  valid_label "$val" || die "子域名前缀格式不对: $val"
   printf -v "$var" '%s' "$val"
 }
 if [[ "$IP_MODE" == 1 || "$MODE" == pure ]]; then
@@ -1284,8 +1384,7 @@ fi
 
 if [[ "$IP_MODE" == 0 && "$MODE" == tunnel ]]; then
   for _sub in "$PANEL_SUB" "$SUB_SUB" "$NODE_SUB"; do
-    [[ "$_sub" =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$ ]] \
-      || die "子域名前缀不合法: $_sub"
+    valid_label "$_sub" || die "子域名前缀不合法: $_sub"
   done
 fi
 case "${UDP443_MODE:-warp}" in warp|block) ;; *) die "UDP443_MODE 只能是 warp/block" ;; esac
@@ -1504,23 +1603,49 @@ if [[ "$IP_MODE" == 0 && -n "${CF_API_TOKEN:-}" ]]; then
     printf '%s\t%s\t%s\t%s\t%s\n' "$_h" "$existing_id" \
       "$(jq -r '.result[0].content // empty' <<<"$_dns_before" 2>/dev/null || true)" \
       "$(jq -r '.result[0].ttl // 1' <<<"$_dns_before" 2>/dev/null || echo 1)" \
-      "$(jq -r '.result[0].proxied // false' <<<"$_dns_before" 2>/dev/null || echo false)" \
+      "$(jq -r '.result[0].proxied // false' <<<"$_dns_before" 2>/dev/null || echo false)" A \
       >>"$TMPDIR_WORK/dns-before.tsv"
     jq -n --arg name "$_h" --arg ip "$PUBLIC_IP" \
       '{type:"A",name:$name,content:$ip,ttl:1,proxied:false}' >"$TMPDIR_WORK/dns.json"
     if [[ -n "$existing_id" ]]; then
       _dns_resp="$(cf_api PUT "/zones/$CF_ZONE_ID/dns_records/$existing_id" "$TMPDIR_WORK/dns.json")" \
-        || die "A 记录更新失败 $_h（原记录已记入回滚清单）"
-      jq -e '.success == true' <<<"$_dns_resp" >/dev/null || die "A 记录更新未成功 $_h"
+        || die "A 记录更新失败 $_h（原记录已记入回滚清单，已停止安装）"
+      jq -e '.success == true' <<<"$_dns_resp" >/dev/null \
+        || die "A 记录更新未成功 $_h（已停止安装，不假定已更新）"
     else
-      _dns_resp="$(cf_api POST "/zones/$CF_ZONE_ID/dns_records" "$TMPDIR_WORK/dns.json")" \
-        || die "A 记录创建失败 $_h"
-      jq -e '.success == true' <<<"$_dns_resp" >/dev/null || die "A 记录创建未成功 $_h"
-      _new_id="$(jq -r '.result.id // empty' <<<"$_dns_resp")"
-      [[ -n "$_new_id" ]] || die "A 记录创建成功但未返回记录 ID $_h，无法登记回滚，已停止"
-      printf '%s\t%s\t%s\t%s\t%s\n' "$_h" "created:$_new_id" "$PUBLIC_IP" 1 false \
-        >>"$TMPDIR_WORK/dns-before.tsv" || die "新建 DNS 记录 ID 写入回滚清单失败 $_h，已停止"
+      # POST 超时/失败时远端可能已创建：先重查确认，再决定登记或停止，不盲目继续
+      _dns_resp="$(cf_api POST "/zones/$CF_ZONE_ID/dns_records" "$TMPDIR_WORK/dns.json" 2>/dev/null)" || _dns_resp=""
+      if [[ -z "$_dns_resp" ]] || ! jq -e '.success == true' <<<"$_dns_resp" >/dev/null 2>&1; then
+        warn "A 记录创建请求未确认成功 $_h，重查远端状态…"
+        _dns_recheck="$(cf_api GET "/zones/$CF_ZONE_ID/dns_records?type=A&name=$_h")" \
+          || die "A 记录创建结果不确定且重查失败 $_h：远端可能已创建，手动到 Cloudflare 核对后重跑（已停止）"
+        jq -e '.success == true' <<<"$_dns_recheck" >/dev/null \
+          || die "A 记录创建结果不确定且重查未成功 $_h，手动核对后重跑（已停止）"
+        _new_id="$(jq -r '.result[0].id // empty' <<<"$_dns_recheck")"
+        _new_content="$(jq -r '.result[0].content // empty' <<<"$_dns_recheck")"
+        if [[ -n "$_new_id" && "$_new_content" == "$PUBLIC_IP" ]]; then
+          warn "重查确认 A 记录 $_h 已创建（id=$_new_id），登记回滚后继续"
+          printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$_h" "created:$_new_id" "$PUBLIC_IP" 1 false A \
+            >>"$TMPDIR_WORK/dns-before.tsv" || die "新建 DNS 记录 ID 写入回滚清单失败 $_h，已停止"
+        elif [[ -n "$_new_id" ]]; then
+          die "A 记录 $_h 远端现值 $_new_content 非预期 $PUBLIC_IP，状态不确定，已停止（手动核对）"
+        else
+          die "A 记录创建失败 $_h（重查确认未创建，已停止安装）"
+        fi
+      else
+        _new_id="$(jq -r '.result.id // empty' <<<"$_dns_resp")"
+        [[ -n "$_new_id" ]] || die "A 记录创建成功但未返回记录 ID $_h，无法登记回滚，已停止"
+        printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$_h" "created:$_new_id" "$PUBLIC_IP" 1 false A \
+          >>"$TMPDIR_WORK/dns-before.tsv" || die "新建 DNS 记录 ID 写入回滚清单失败 $_h，已停止"
+      fi
     fi
+    # 修改后复查：确认记录确实指向预期 IP 才继续（防 API 报成功但未生效/被并发改）
+    _dns_verify="$(cf_api GET "/zones/$CF_ZONE_ID/dns_records?type=A&name=$_h")" \
+      || die "A 记录复查失败 $_h，无法确认已指向 $PUBLIC_IP，已停止"
+    jq -e --arg ip "$PUBLIC_IP" \
+      '.success == true and (.result[0].content == $ip) and (.result[0].proxied == false)' \
+      <<<"$_dns_verify" >/dev/null \
+      || die "A 记录复查未指向预期 $_h -> $PUBLIC_IP（灰云），已停止（现值 $(jq -r '.result[0].content // "无"' <<<"$_dns_verify" 2>/dev/null)）"
   done
 fi
 
@@ -1591,18 +1716,52 @@ if [[ "$MODE" == tunnel && -n "${CF_API_TOKEN:-}" && -n "${CF_ACCOUNT_ID:-}" ]];
       jq -e '.success == true' <<<"$_cname_before" >/dev/null \
         || die "CNAME 查询未成功 $_h，已停止 DNS 修改"
       _eid="$(jq -r '.result[0].id // empty' <<<"$_cname_before")"
+      # 原记录登记回滚（类型按原记录，可能是 A/CNAME；原无记录记空 id）
+      printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$_h" "$_eid" \
+        "$(jq -r '.result[0].content // empty' <<<"$_cname_before" 2>/dev/null || true)" \
+        "$(jq -r '.result[0].ttl // 1' <<<"$_cname_before" 2>/dev/null || echo 1)" \
+        "$(jq -r '.result[0].proxied // false' <<<"$_cname_before" 2>/dev/null || echo false)" \
+        "$(jq -r '.result[0].type // "CNAME"' <<<"$_cname_before" 2>/dev/null || echo CNAME)" \
+        >>"$TMPDIR_WORK/dns-before.tsv" || die "CNAME 原记录写入回滚清单失败 $_h，已停止"
       jq -n --arg name "$_h" --arg target "$TUNNEL_ID.cfargotunnel.com" \
         '{type:"CNAME",name:$name,content:$target,ttl:1,proxied:true}' \
         >"$TMPDIR_WORK/cname.json"
       if [[ -n "$_eid" ]]; then
         _cname_resp="$(cf_api PUT "/zones/$CF_ZONE_ID/dns_records/$_eid" "$TMPDIR_WORK/cname.json")" \
-          || die "CNAME $_h 更新失败"
-        jq -e '.success == true' <<<"$_cname_resp" >/dev/null || die "CNAME $_h 更新未成功"
+          || die "CNAME $_h 更新失败（已停止安装）"
+        jq -e '.success == true' <<<"$_cname_resp" >/dev/null || die "CNAME $_h 更新未成功（已停止）"
       else
-        _cname_resp="$(cf_api POST "/zones/$CF_ZONE_ID/dns_records" "$TMPDIR_WORK/cname.json")" \
-          || die "CNAME $_h 创建失败"
-        jq -e '.success == true' <<<"$_cname_resp" >/dev/null || die "CNAME $_h 创建未成功"
+        _cname_resp="$(cf_api POST "/zones/$CF_ZONE_ID/dns_records" "$TMPDIR_WORK/cname.json" 2>/dev/null)" || _cname_resp=""
+        if [[ -z "$_cname_resp" ]] || ! jq -e '.success == true' <<<"$_cname_resp" >/dev/null 2>&1; then
+          warn "CNAME 创建请求未确认成功 $_h，重查远端状态…"
+          _cname_recheck="$(cf_api GET "/zones/$CF_ZONE_ID/dns_records?type=CNAME&name=$_h")" \
+            || die "CNAME 创建结果不确定且重查失败 $_h，手动到 Cloudflare 核对后重跑（已停止）"
+          jq -e '.success == true' <<<"$_cname_recheck" >/dev/null \
+            || die "CNAME 创建结果不确定且重查未成功 $_h，手动核对后重跑（已停止）"
+          _new_cid="$(jq -r '.result[0].id // empty' <<<"$_cname_recheck")"
+          _new_ccontent="$(jq -r '.result[0].content // empty' <<<"$_cname_recheck")"
+          if [[ -n "$_new_cid" && "$_new_ccontent" == "$TUNNEL_ID.cfargotunnel.com" ]]; then
+            warn "重查确认 CNAME $_h 已创建（id=$_new_cid），登记回滚后继续"
+            printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$_h" "created:$_new_cid" "$_new_ccontent" 1 true CNAME \
+              >>"$TMPDIR_WORK/dns-before.tsv" || die "新建 CNAME ID 写入回滚清单失败 $_h，已停止"
+          elif [[ -n "$_new_cid" ]]; then
+            die "CNAME $_h 远端现值 $_new_ccontent 非预期 $TUNNEL_ID.cfargotunnel.com，已停止（手动核对）"
+          else
+            die "CNAME 创建失败 $_h（重查确认未创建，已停止安装）"
+          fi
+        else
+          _new_cid="$(jq -r '.result.id // empty' <<<"$_cname_resp")"
+          [[ -n "$_new_cid" ]] || die "CNAME 创建成功但未返回记录 ID $_h，无法登记回滚，已停止"
+          printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$_h" "created:$_new_cid" "$TUNNEL_ID.cfargotunnel.com" 1 true CNAME \
+            >>"$TMPDIR_WORK/dns-before.tsv" || die "新建 CNAME ID 写入回滚清单失败 $_h，已停止"
+        fi
       fi
+      _cname_verify="$(cf_api GET "/zones/$CF_ZONE_ID/dns_records?type=CNAME&name=$_h")" \
+        || die "CNAME 复查失败 $_h，无法确认已指向 Tunnel，已停止"
+      jq -e --arg target "$TUNNEL_ID.cfargotunnel.com" \
+        '.success == true and (.result[0].content == $target) and (.result[0].proxied == true)' \
+        <<<"$_cname_verify" >/dev/null \
+        || die "CNAME 复查未指向预期 $_h -> $TUNNEL_ID.cfargotunnel.com，已停止"
     done
     # Access：策略 3x-ui（Allow 本人邮箱）+ 面板应用；订阅域名不建
     _access_err=""
@@ -1807,14 +1966,37 @@ if [[ -n "$_sh" ]]; then
   chmod +x "$_sh"; cp "$_sh" /usr/bin/x-ui
 fi
 # unit 接管：原有同名 unit 若非本脚本标记，先持久备份（卸载恢复用），不直接覆盖丢失
-backup_unit_takeover() { # $1=unit 路径
+backup_unit_takeover() { # $1=unit 路径；接管前持久备份原文件+原 enabled/active 状态
   local _u="$1" _bak_dir=/etc/3x-ui-oneclick/unit-backup
-  [[ -f "$_u" ]] || return 0
-  grep -q '3x-ui-oneclick managed' "$_u" 2>/dev/null && return 0
-  mkdir -p "$_bak_dir"; chmod 700 "$_bak_dir"
-  if [[ ! -f "$_bak_dir/$(basename "$_u").orig" ]]; then
-    cp -a "$_u" "$_bak_dir/$(basename "$_u").orig" || die "原有 unit $_u 持久备份失败，已停止覆盖"
-    log "原有 unit $_u 已持久备份到 $_bak_dir/$(basename "$_u").orig（卸载时恢复）"
+  local _svc; _svc="$(basename "$_u" .service)"
+  # 本脚本自己建的 unit 不重复备份（首次接管的原备份保留）
+  if [[ -f "$_u" && ! -L "$_u" ]] && grep -q '3x-ui-oneclick managed' "$_u" 2>/dev/null; then
+    return 0
+  fi
+  mkdir -p "$_bak_dir" || die "建 unit 备份目录失败，已停止覆盖 $_u"
+  chmod 700 "$_bak_dir"
+  # 原状态优先取安装开始的快照 services.tsv（此时服务可能已被停，当前状态不准）
+  local _en="" _ac="" _frag=""
+  if [[ -n "${BACKUP_DIR:-}" && -f "$BACKUP_DIR/services.tsv" ]]; then
+    IFS=$'\t' read -r _ _en _ac _frag < <(awk -F'\t' -v s="$_svc" '$1==s' "$BACKUP_DIR/services.tsv") || true
+  fi
+  [[ -n "$_en" ]] || _en="$(systemctl is-enabled "$_svc" 2>/dev/null || echo not-found)"
+  [[ -n "$_ac" ]] || _ac="$(systemctl is-active "$_svc" 2>/dev/null || echo inactive)"
+  [[ -n "$_frag" ]] || _frag="$(systemctl show -p FragmentPath --value "$_svc" 2>/dev/null || true)"
+  if [[ ! -f "$_bak_dir/$_svc.service.state" ]]; then
+    printf '%s\t%s\t%s\n' "$_en" "$_ac" "$_frag" >"$_bak_dir/$_svc.service.state.tmp" \
+      && mv "$_bak_dir/$_svc.service.state.tmp" "$_bak_dir/$_svc.service.state" \
+      || die "原 unit 状态备份失败 $_u，已停止覆盖"
+  fi
+  if [[ -e "$_u" || -L "$_u" ]]; then
+    if [[ ! -e "$_bak_dir/$_svc.service.orig" && ! -L "$_bak_dir/$_svc.service.orig" ]]; then
+      cp -a "$_u" "$_bak_dir/$_svc.service.orig" || die "原有 unit $_u 持久备份失败，已停止覆盖"
+      log "原有 unit $_u 已持久备份到 $_bak_dir/$_svc.service.orig（原状态 $_en/$_ac，卸载时恢复）"
+    fi
+    # 符号链接（masked->/dev/null、linked->他处）先移除再写，避免写穿目标或写进 /dev/null
+    if [[ -L "$_u" ]]; then
+      rm -f "$_u" || die "移除原 unit 符号链接失败 $_u，已停止覆盖"
+    fi
   fi
 }
 backup_unit_takeover /etc/systemd/system/x-ui.service
@@ -2130,13 +2312,20 @@ if [[ "$WARP_MODE" == warp-masque ]]; then
     chmod 600 "$TMPDIR_WORK/warp-outbound.json"
     WARP_OUTBOUND_FILE="$TMPDIR_WORK/warp-outbound.json"; EXIT_TAG="warp-masque"
     log "复用上次未完成的 WARP 注册（$_warp_pending），不重复注册"
+  elif [[ -f "$_warp_pending" ]]; then
+    # pending 存在但生成不了出站：远端设备已注册，绝不再注册新设备成孤儿
+    die "WARP 中间状态 $_warp_pending 存在但无法生成出站，已停止（不重复注册；手动检查该文件，确认无用后删除再重跑）"
   elif api_post_reg "$TMPDIR_WORK/warp-reg.json" "$TMPDIR_WORK/warp-req.json" \
        /panel/api/xray/warp/regMasque /panel/xray/warp/regMasque; then
     chmod 600 "$TMPDIR_WORK/warp-reg.json"
-    mkdir -p /etc/3x-ui-oneclick
-    cp -a "$TMPDIR_WORK/warp-reg.json" /etc/3x-ui-oneclick/warp-reg-pending.json \
-      && chmod 600 /etc/3x-ui-oneclick/warp-reg-pending.json \
-      || warn "WARP 注册中间状态持久化失败，下次可能重复注册"
+    # 中间状态持久化失败就停：继续下去远端设备将无法复用（孤儿），宁可回滚
+    mkdir -p /etc/3x-ui-oneclick || die "建 /etc/3x-ui-oneclick 失败，WARP 中间状态无法持久化，已停止"
+    if ! { cp -a "$TMPDIR_WORK/warp-reg.json" /etc/3x-ui-oneclick/warp-reg-pending.json.tmp \
+        && chmod 600 /etc/3x-ui-oneclick/warp-reg-pending.json.tmp \
+        && mv /etc/3x-ui-oneclick/warp-reg-pending.json.tmp /etc/3x-ui-oneclick/warp-reg-pending.json; }; then
+      rm -f /etc/3x-ui-oneclick/warp-reg-pending.json.tmp
+      die "WARP 注册中间状态持久化失败，已停止（远端可能已注册设备，手动核对后重跑）"
+    fi
     if build_warp_outbound "$TMPDIR_WORK/warp-reg.json" \
          >"$TMPDIR_WORK/warp-outbound.json" 2>/dev/null \
        && jq -e '.streamSettings.masqueSettings.warp.privateKey
@@ -2145,7 +2334,7 @@ if [[ "$WARP_MODE" == warp-masque ]]; then
       chmod 600 "$TMPDIR_WORK/warp-outbound.json"
       WARP_OUTBOUND_FILE="$TMPDIR_WORK/warp-outbound.json"
       EXIT_TAG="warp-masque"
-      rm -f /etc/3x-ui-oneclick/warp-reg-pending.json
+      # pending 先不删：后续步骤失败回滚时要保留复用；安装成功点统一删
       log "warp-masque 出站已生成（endpoint $(jq -r '.settings.address' "$WARP_OUTBOUND_FILE")）"
     else
       WARP_FAIL="regMasque 返回内容无法生成出站: $(jq -c '.msg // .' "$TMPDIR_WORK/warp-reg.json" 2>/dev/null)"
@@ -2372,6 +2561,8 @@ sub_code="$(curl -sk -o /dev/null -w '%{http_code}' --max-time 5 \
   || warn "本机订阅返回 $sub_code（入站跳过创建时 subId 不匹配属正常）"
 
 write_summary
+# WARP 出站已随配置落盘成功，中间状态使命完成
+[[ "${EXIT_TAG:-}" == warp-masque ]] && rm -f /etc/3x-ui-oneclick/warp-reg-pending.json
 INSTALL_DONE=1  # 此后失败不回滚（UFW/清理阶段），EXIT 入口按此分流
 log "完成。汇总（含全部凭据）已写到 $SUMMARY"
 echo
