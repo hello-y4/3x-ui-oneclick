@@ -64,7 +64,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.29.21"
+SCRIPT_VERSION="2.29.22"
 DRY_RUN=0
 SELF_TEST=0
 SELF_TEST_SCENARIOS=0
@@ -670,16 +670,17 @@ ROLLBACK_PATHS=(
 # 保留安装期间外部对其他行的增删改（整表覆盖会丢外部修改/复活外部已删行）。
 # $1=安装前 crontab 文件 $2=当前 crontab 文件；合并结果输出到 stdout。
 merge_crontab_rollback() {
+  # 注意不能用 NR==FNR 区分两文件：安装前表为空时当前表前几行也会 NR==FNR 被误吞
   awk '
     function is_acme(line) { return (line ~ /acme\.sh/ && line ~ /--cron/) }
-    NR==FNR { before[$0]++; if (is_acme($0)) before_acme[$0]++; next }
+    FILENAME==ARGV[1] { if (is_acme($0)) before_acme[$0]++; next }
     {
-      # 当前行：非 acme 行全保留（外部修改）；acme 行只保留安装前就有的
-      if (!is_acme($0) || ($0 in before_acme)) { print; kept[$0]++ }
+      # 当前行：非 acme 行全保留（外部修改）；acme 行只保留安装前就有的（按条数）
+      if (!is_acme($0) || kept[$0] < before_acme[$0]) { print; kept[$0]++ }
     }
     END {
-      # 安装前有、当前被改掉/删掉的 acme 行补回（恢复 acme 原状态）
-      for (line in before_acme) if (!(line in kept)) print line
+      # 安装前有、当前被改掉/删掉的 acme 行按缺失条数补回（恢复 acme 原状态）
+      for (line in before_acme) for (i = kept[line]; i < before_acme[line]; i++) print line
     }' "$1" "$2"
 }
 # /usr/bin/x-ui 原文件保护：非本脚本所有的同名命令覆盖前持久备份，
@@ -793,7 +794,10 @@ restore_rollback() {
         rb_fail "备份缺失 $BACKUP_DIR/snapshot/$idx（原 $path 未恢复）"
       else
         cp -a "$BACKUP_DIR/snapshot/$idx" "$path" || rb_fail "恢复文件 $path"
-        chmod "$mode" "$path" 2>/dev/null || rb_fail "恢复权限 $mode $path"
+        # 符号链接（masked unit -> /dev/null 等）不 chmod：会跟随改目标文件权限，cp -a 已保留链接本身
+        if [[ ! -L "$path" ]]; then
+          chmod "$mode" "$path" 2>/dev/null || rb_fail "恢复权限 $mode $path"
+        fi
       fi
     fi
   done < <(tac "$BACKUP_DIR/manifest.tsv")
@@ -802,8 +806,15 @@ restore_rollback() {
     case "$enabled" in
       enabled) systemctl unmask "$svc" >/dev/null 2>&1 || true; rb_run "enable $svc" systemctl enable "$svc" ;;
       enabled-runtime) rb_run "enable --runtime $svc" systemctl enable --runtime "$svc" ;;
-      masked) rb_run "mask $svc" systemctl mask "$svc" ;;
-      masked-runtime) rb_run "mask --runtime $svc" systemctl mask --runtime "$svc" ;;
+      masked|masked-runtime)
+        # 文件类已恢复 /etc 链接（masked 时即 ->/dev/null）；再 mask 可能因链接已存在报错，
+        # 以 is-enabled 实测为准：已是目标状态算成功，否则尝试 mask 后复查
+        if [[ "$(systemctl is-enabled "$svc" 2>/dev/null || true)" != "$enabled" ]]; then
+          if [[ "$enabled" == masked ]]; then systemctl mask "$svc" >/dev/null 2>&1 || true
+          else systemctl mask --runtime "$svc" >/dev/null 2>&1 || true; fi
+        fi
+        [[ "$(systemctl is-enabled "$svc" 2>/dev/null || true)" == "$enabled" ]] \
+          || rb_fail "恢复 $enabled $svc（当前 $(systemctl is-enabled "$svc" 2>/dev/null || echo 未知)）" ;;
       linked|linked-runtime)
         # linked 持久链接在 /etc，linked-runtime 运行时链接在 /run，位置不能混
         local _link_dir=/etc/systemd/system
@@ -819,7 +830,13 @@ restore_rollback() {
       *) rb_fail "服务 $svc 原状态 $enabled 无完整恢复策略（static/indirect/generated/transient，未强行改动）" ;;
     esac
     case "$active" in
-      active|activating) rb_run "restart $svc" systemctl restart "$svc" ;;
+      active|activating)
+        if [[ "$enabled" == masked || "$enabled" == masked-runtime ]]; then
+          # 原 unit 内容已被 mask 链接覆盖无从启动，无法精确恢复运行态，如实记失败
+          rb_fail "服务 $svc 原为 $enabled 且 $active，mask 状态下无法恢复运行（需手动 unmask 后启动）"
+        else
+          rb_run "restart $svc" systemctl restart "$svc"
+        fi ;;
       inactive|failed|deactivating) rb_run "stop $svc" systemctl stop "$svc"
         # failed 无法精确还原（失败原因/计数不可重建），按 inactive 处理并清失败标记
         [[ "$active" == failed ]] && systemctl reset-failed "$svc" >/dev/null 2>&1 || true ;;
@@ -838,10 +855,9 @@ restore_rollback() {
     if merge_crontab_rollback "$BACKUP_DIR/crontab-before.txt" "$_cron_now" >"$_cron_merged"; then
       if [[ -s "$_cron_merged" ]]; then
         crontab "$_cron_merged" 2>/dev/null || rb_fail "合并恢复 root crontab"
-      elif [[ "$(cat "$BACKUP_DIR/crontab-existed" 2>/dev/null)" != 1 ]]; then
-        crontab -r 2>/dev/null || rb_fail "删除本次新建 root crontab"
       else
-        crontab "$_cron_merged" 2>/dev/null || rb_fail "合并恢复 root crontab（空表）"
+        # 合并结果为空：空表与无 crontab 等效，crontab 空文件在部分实现会报错，统一 -r
+        crontab -r 2>/dev/null || rb_fail "删除合并后为空的 root crontab"
       fi
     else
       rb_fail "合并 root crontab（保留当前表未改动，快照在 $BACKUP_DIR）"
@@ -966,7 +982,14 @@ if [[ "$SELF_TEST_SCENARIOS" == 1 ]]; then
   _scen_total="${SCEN_TOTAL_TIMEOUT:-90}"
   [[ "$_scen_total" =~ ^[0-9]+$ ]] && (( _scen_total >= 1 )) || die "SCEN_TOTAL_TIMEOUT 应为正整数秒"
   _scen_deadline=$(( SECONDS + _scen_total ))
-  _scen_cleanup() { [[ -n "${_scen_pid:-}" ]] && kill "$_scen_pid" 2>/dev/null; [[ -n "${_scen_pid:-}" ]] && wait "$_scen_pid" 2>/dev/null; [[ -n "${_scen_tmp:-}" ]] && rm -f "$_scen_tmp"; return 0; }
+  _scen_cleanup() {
+    if [[ -n "${_scen_pid:-}" ]]; then
+      kill -TERM -- "-$_scen_pid" 2>/dev/null || kill "$_scen_pid" 2>/dev/null || true
+      wait "$_scen_pid" 2>/dev/null || true
+      kill -KILL -- "-$_scen_pid" 2>/dev/null || true
+    fi
+    [[ -n "${_scen_tmp:-}" ]] && rm -f "$_scen_tmp"; return 0
+  }
   trap '_scen_cleanup; exit 130' INT TERM
   trap '_scen_cleanup' EXIT
   run_scenario() { # $1=名称 $2=期望子串
@@ -978,14 +1001,30 @@ if [[ "$SELF_TEST_SCENARIOS" == 1 ]]; then
       warn "场景失败（总超时 ${_scen_total}s）: $_name"; rm -f "$_tmp_out"; _scen_tmp=""; _scen_fail=1; return
     fi
     local _t=12; (( _remain < _t )) && _t="$_remain"
-    timeout "${_t}s" env -i PATH="$PATH" HOME="${HOME:-/root}" \
+    # setsid 独立进程组：超时/中断时整组清理，不留子进程；轮询存活+总截止双保险
+    setsid timeout "${_t}s" env -i PATH="$PATH" HOME="${HOME:-/root}" \
       MODE="${_SCEN_MODE}" DOMAIN=example.com PANEL_SUB=mb SUB_SUB=sub NODE_SUB=node \
       PANEL_PORT=22222 SUB_PORT=22221 NODE_PORT=443 NODE_MODE="${_SCEN_NODE}" \
       WARP_MODE="${_SCEN_WARP}" ROUTING_MODE=full XUI_VERSION=latest \
       ACME_EMAIL=admin@example.com \
       bash "$0" --dry-run </dev/null >"$_tmp_out" 2>&1 &
     local _pid=$!; _scen_pid="$_pid"
-    local _rc=0; wait "$_pid" || _rc=$?
+    local _rc=0 _waited=0
+    while kill -0 "$_pid" 2>/dev/null; do
+      if (( SECONDS >= _scen_deadline || _waited > _t + 5 )); then
+        warn "场景超时强杀进程组: $_name"
+        kill -TERM -- "-$_pid" 2>/dev/null || true
+        sleep 1; kill -KILL -- "-$_pid" 2>/dev/null || true
+        _rc=124; break
+      fi
+      sleep 1; _waited=$((_waited+1))
+    done
+    if [[ $_rc -eq 0 ]]; then wait "$_pid" || _rc=$?; else wait "$_pid" 2>/dev/null || true; fi
+    # 存活复查：wait 后进程必须已消失，残留即失败并强杀
+    if kill -0 "$_pid" 2>/dev/null; then
+      kill -KILL -- "-$_pid" 2>/dev/null || true
+      warn "场景失败（进程残留 pid=$_pid）: $_name"; _scen_fail=1
+    fi
     _scen_pid=""
     if [[ $_rc -ne 0 ]]; then
       [[ $_rc -eq 124 ]] && warn "场景失败（超时 ${_t}s/总上限 ${_scen_total}s）: $_name" || warn "场景失败（退出码 $_rc）: $_name"
@@ -1142,6 +1181,22 @@ if [[ "$SELF_TEST" == 1 ]]; then
   printf '%s\n' '0 1 * * * /usr/bin/keep' '0 3 * * * /usr/bin/added-externally' \
     '15 0 * * * "/root/.acme.sh"/acme.sh --cron --home "/root/.acme.sh"' >"$_cron_n"
   _cron_out="$(merge_crontab_rollback "$_cron_b" "$_cron_n")"
+  # 空安装前表：当前行不能被 NR==FNR 误吞，acme 新行应撤销、外部行保留
+  : >"$_cron_b"
+  printf '%s\n' '0 1 * * * /usr/bin/keep' '15 0 * * * "/root/.acme.sh"/acme.sh --cron --home "/root/.acme.sh"' >"$_cron_n"
+  _cron_empty_out="$(merge_crontab_rollback "$_cron_b" "$_cron_n")"
+  grep -qxF '0 1 * * * /usr/bin/keep' <<<"$_cron_empty_out" \
+    || die "self-test 失败：空 crontab 合并不应吞当前行"
+  grep -q 'acme' <<<"$_cron_empty_out" \
+    && die "self-test 失败：空 crontab 合并应撤销安装新增 acme 行"
+  # 当前表为空：原 acme 行补回、非 acme 不复活
+  printf '%s\n' '0 1 * * * /usr/bin/keep' '30 0 * * * "/root/.acme.sh"/acme.sh --cron --home "/root/.acme.sh"' >"$_cron_b"
+  : >"$_cron_n"
+  _cron_empty_out="$(merge_crontab_rollback "$_cron_b" "$_cron_n")"
+  grep -q 'acme.sh --cron' <<<"$_cron_empty_out" \
+    || die "self-test 失败：当前表为空应补回原 acme 行"
+  grep -q '/usr/bin/keep' <<<"$_cron_empty_out" \
+    && die "self-test 失败：当前表为空不应复活非 acme 行"
   rm -f "$_cron_b" "$_cron_n"
   grep -qxF '0 3 * * * /usr/bin/added-externally' <<<"$_cron_out" \
     || die "self-test 失败：crontab 合并应保留外部新增行"
@@ -1184,6 +1239,11 @@ if [[ "$SELF_TEST" == 1 ]]; then
   grep -q '重查远端状态' "$0" || die "self-test 失败：DNS POST 失败应重查"
   grep -q 'WARP 注册中间状态持久化失败，已停止' "$0" || die "self-test 失败：WARP pending 保存失败应停"
   grep -q 'SCEN_TOTAL_TIMEOUT' "$0" || die "self-test 失败：场景测试应有总超时"
+  grep -q 'kill -0 "$_pid"' "$0" || die "self-test 失败：场景测试应查进程存活"
+  grep -q 'FILENAME==ARGV' "$0" || die "self-test 失败：crontab 合并空表边界（不能用 NR==FNR）"
+  grep -q '条 A 记录' "$0" || die "self-test 失败：CF 多条 A 记录应拒绝自动处理"
+  grep -q 'SELF_SIGNED_FALLBACK' "$0" || die "self-test 失败：IP 证书回退自签应明示"
+  grep -q 'HTTP 明文暴露凭据' "$0" || die "self-test 失败：纯版无证书应拒绝明文订阅"
   grep -q '^cert_covers_host()' "$0" || die "self-test 失败：缺证书 SAN 覆盖检查"
   grep -q '证书 SAN 不覆盖' "$0" || die "self-test 失败：证书域名不一致应停安装"
   # 证书 SAN 行为测试：临时自签通配+IP 证书实测覆盖判断
@@ -1704,6 +1764,11 @@ if [[ "$IP_MODE" == 0 && -n "${CF_API_TOKEN:-}" ]]; then
       || die "DNS A 记录查询失败 $_h，已停止 DNS 修改（查不到原状态不盲目创建）"
     jq -e '.success == true' <<<"$_dns_before" >/dev/null \
       || die "DNS A 记录查询未成功 $_h，已停止 DNS 修改"
+    # 同名多条 A 记录（轮询/残留）：只改第一条会留下指向别处的记录，拒绝自动处理不误删用户记录
+    _dns_count="$(jq -r '.result | length' <<<"$_dns_before")"
+    if [[ "$_dns_count" -gt 1 ]]; then
+      die "DNS $_h 有 $_dns_count 条 A 记录（$(jq -r '[.result[].content] | join(", ")' <<<"$_dns_before")），无法确认哪条归脚本管理，已停止；手动保留一条后重跑"
+    fi
     existing_id="$(jq -r '.result[0].id // empty' <<<"$_dns_before")"
     # 记录原记录（失败回滚 PUT 回原值；原无记录记空 id，失败删本次新建）
     printf '%s\t%s\t%s\t%s\t%s\n' "$_h" "$existing_id" \
@@ -1749,9 +1814,9 @@ if [[ "$IP_MODE" == 0 && -n "${CF_API_TOKEN:-}" ]]; then
     _dns_verify="$(cf_api GET "/zones/$CF_ZONE_ID/dns_records?type=A&name=$_h")" \
       || die "A 记录复查失败 $_h，无法确认已指向 $PUBLIC_IP，已停止"
     jq -e --arg ip "$PUBLIC_IP" \
-      '.success == true and (.result[0].content == $ip) and (.result[0].proxied == false)' \
+      '.success == true and (.result | length) == 1 and (.result[0].content == $ip) and (.result[0].proxied == false)' \
       <<<"$_dns_verify" >/dev/null \
-      || die "A 记录复查未指向预期 $_h -> $PUBLIC_IP（灰云），已停止（现值 $(jq -r '.result[0].content // "无"' <<<"$_dns_verify" 2>/dev/null)）"
+      || die "A 记录复查未指向预期 $_h -> $PUBLIC_IP（灰云），已停止（现值 $(jq -r '[.result[].content] | join(", ")' <<<"$_dns_verify" 2>/dev/null)）"
   done
 fi
 
@@ -1828,6 +1893,10 @@ if [[ "$MODE" == tunnel && -n "${CF_API_TOKEN:-}" && -n "${CF_ACCOUNT_ID:-}" ]];
         || die "CNAME 查询失败 $_h，已停止 DNS 修改（查不到原状态不盲目创建）"
       jq -e '.success == true' <<<"$_cname_before" >/dev/null \
         || die "CNAME 查询未成功 $_h，已停止 DNS 修改"
+      _cname_count="$(jq -r '.result | length' <<<"$_cname_before")"
+      if [[ "$_cname_count" -gt 1 ]]; then
+        die "DNS $_h 有 $_cname_count 条记录（$(jq -r '[.result[] | .type + " " + .content] | join(", ")' <<<"$_cname_before")），无法确认哪条归脚本管理，已停止；手动保留一条后重跑"
+      fi
       _eid="$(jq -r '.result[0].id // empty' <<<"$_cname_before")"
       # 原记录登记回滚（类型按原记录，可能是 A/CNAME；原无记录记空 id）
       printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$_h" "$_eid" \
@@ -1872,7 +1941,7 @@ if [[ "$MODE" == tunnel && -n "${CF_API_TOKEN:-}" && -n "${CF_ACCOUNT_ID:-}" ]];
       _cname_verify="$(cf_api GET "/zones/$CF_ZONE_ID/dns_records?type=CNAME&name=$_h")" \
         || die "CNAME 复查失败 $_h，无法确认已指向 Tunnel，已停止"
       jq -e --arg target "$TUNNEL_ID.cfargotunnel.com" \
-        '.success == true and (.result[0].content == $target) and (.result[0].proxied == true)' \
+        '.success == true and (.result | length) == 1 and (.result[0].content == $target) and (.result[0].proxied == true)' \
         <<<"$_cname_verify" >/dev/null \
         || die "CNAME 复查未指向预期 $_h -> $TUNNEL_ID.cfargotunnel.com，已停止"
     done
@@ -1949,7 +2018,7 @@ CERT_DIR="/etc/ssl/node"; CERT_KEY="$CERT_DIR/key.pem"; CERT_FULLCHAIN="$CERT_DI
 CERT_RELOADCMD='if systemctl cat x-ui.service >/dev/null 2>&1; then systemctl restart x-ui.service; else echo "x-ui.service 不存在，跳过续期重启" >&2; fi'
 if [[ "$IP_MODE" == 1 ]]; then
   mkdir -p /etc/ssl/node
-  _ip_cert_ok=0
+  _ip_cert_ok=0; SELF_SIGNED_FALLBACK=0
   log "申请 Lets Encrypt IP 证书（$PUBLIC_IP，shortlived 约 6 天，80 端口验证）"
   # IP 模式邮箱不能是 admin@IP（LE 报 invalidContact），没填邮箱就无邮箱安装
   install_acme "${ACME_EMAIL:-}" || true
@@ -1978,7 +2047,8 @@ if [[ "$IP_MODE" == 1 ]]; then
   if [[ "$_ip_cert_ok" == 1 ]]; then
     log "IP 证书申请成功，acme.sh 每 3 天自动续期（续期需 80 端口可达）"
   else
-    warn "IP 证书申请失败（多半是云安全组没放行 TCP 80），回退自签证书"
+    SELF_SIGNED_FALLBACK=1
+    warn "IP 证书申请失败（多半是云安全组没放行 TCP 80），回退自签证书：面板/订阅仍走 HTTPS 不明文，但自签无身份认证有中间人风险，放行 80 后重跑换 LE 证书"
     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 3650 \
       -keyout /etc/ssl/node/key.pem -out /etc/ssl/node/fullchain.pem \
       -subj "/CN=$PUBLIC_IP" -addext "subjectAltName=IP:$PUBLIC_IP" >/dev/null 2>&1 \
@@ -2112,6 +2182,11 @@ backup_unit_takeover() { # $1=unit 路径；接管前持久备份原文件+原 e
   local _svc; _svc="$(basename "$_u" .service)"
   # 本脚本自己建的 unit 不重复备份（首次接管的原备份保留）
   if [[ -f "$_u" && ! -L "$_u" ]] && grep -q '3x-ui-oneclick managed' "$_u" 2>/dev/null; then
+    case "$(systemctl is-enabled "$_svc" 2>/dev/null || true)" in
+      masked|masked-runtime)
+        systemctl unmask "$_svc" >/dev/null 2>&1 \
+          || die "解除 $_svc 的 mask 状态失败，已停止覆盖" ;;
+    esac
     return 0
   fi
   mkdir -p "$_bak_dir" || die "建 unit 备份目录失败，已停止覆盖 $_u"
@@ -2138,6 +2213,13 @@ backup_unit_takeover() { # $1=unit 路径；接管前持久备份原文件+原 e
     if [[ -L "$_u" ]]; then
       rm -f "$_u" || die "移除原 unit 符号链接失败 $_u，已停止覆盖"
     fi
+  fi
+  # 原为 masked/masked-runtime：备份后解除 mask，否则后续 enable/restart 被挡
+  # （masked-runtime 的链接在 /run，不在 $_u，删 $_u 链接不够）
+  if [[ "$_en" == masked || "$_en" == masked-runtime ]]; then
+    systemctl unmask "$_svc" >/dev/null 2>&1 \
+      || die "解除 $_svc 的 $_en 状态失败，已停止覆盖（原状态已备份，卸载可恢复）"
+    log "原 $_svc 为 $_en，已备份并解除 mask 以便安装（卸载时恢复）"
   fi
 }
 backup_unit_takeover /etc/systemd/system/x-ui.service
@@ -2200,6 +2282,8 @@ if [[ "$MODE" == tunnel ]]; then
   PANEL_CERT=""; PANEL_KEY=""; SUB_CERT=""; SUB_KEY=""
   SUB_URI="https://$SUB_HOST/$SUB_PATH/"
 else
+  # 纯版公网直连无证书 = 面板/订阅凭据 HTTP 明文，拒绝带病完成
+  [[ -n "$CERT_FILE" ]] || die "纯版无可用证书，面板/订阅将以 HTTP 明文暴露凭据，已停止；先解决证书签发后重跑"
   PANEL_LISTEN="0.0.0.0"; SUB_LISTEN="0.0.0.0"
   PANEL_CERT="$CERT_FILE"; PANEL_KEY="$KEY_FILE"
   SUB_CERT="$CERT_FILE"; SUB_KEY="$KEY_FILE"
@@ -2259,6 +2343,7 @@ cat >"$SUMMARY" <<EOF
 面板密码:   $PANEL_PASS
 v2rayN 订阅: $SUB_BASE/$SUB_PATH/${SUB_ID:-（尚未生成）}
 Clash 订阅:  $SUB_BASE/$CLASH_PATH/${SUB_ID:-（尚未生成）}（含分流规则与 DNS 配置）
+${SELF_SIGNED_FALLBACK:+证书警告:   IP 证书失败回退自签，面板/订阅 HTTPS 加密但无身份认证（中间人风险），放行 TCP 80 后重跑换 LE 证书}
 节点域名:   $NODE_HOST（灰云 A -> $PUBLIC_IP）
 节点模式:   $NODE_MODE（端口 $NODE_PORT）
 出口:       ${EXIT_TAG:-direct}（WARP_MODE=$WARP_MODE）${WARP_FAIL:+ 失败原因: $WARP_FAIL}
