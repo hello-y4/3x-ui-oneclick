@@ -24,6 +24,18 @@ ui_ask() { printf '  %s›%s %s%s%s' "$C_CYAN" "$C_RESET" "$C_BOLD" "$1" "$C_RES
 # 恢复失败收集：任一失败都保留对应备份，不无条件删恢复依据，最后非零退出
 UNINSTALL_FAILS=()
 ufail() { UNINSTALL_FAILS+=("$1"); printf '%s[!]%s 卸载恢复失败: %s\n' "$C_YELLOW" "$C_RESET" "$1" >&2; }
+svc_enabled_state() { local _v; _v="$(systemctl is-enabled "$1" 2>/dev/null || true)"; printf '%s' "${_v%%$'\n'*}"; }
+svc_active_state() { local _v; _v="$(systemctl is-active "$1" 2>/dev/null || true)"; printf '%s' "${_v%%$'\n'*}"; }
+stop_service_verified() { # $1=svc；停后验证非 active，失败记 ufail 返回1
+  systemctl disable --now "$1" >/dev/null 2>&1 || true
+  local _i
+  for _i in 1 2 3 4 5; do
+    [[ "$(svc_active_state "$1")" != active ]] && return 0
+    sleep 1
+  done
+  ufail "服务 $1 停止后仍 active，未继续删除其文件（手动 systemctl stop $1 后重跑）"
+  return 1
+}
 
 # 恢复安装前被接管的原 unit：文件 + 原 enabled/active 状态。
 # $1=服务名。成功（含原本不存在且已清脚本 unit）返回 0；失败保留备份返回 1。
@@ -40,12 +52,16 @@ restore_unit_orig() {
   local ok=1
   if [[ -e "$orig" || -L "$orig" ]]; then
     # 先复制到同目录临时名验证，再原子替换，避免复制失败把现 unit 也弄没
+    if [[ -d "$unit" && ! -L "$unit" ]]; then
+      ufail "恢复原 unit 目标 $unit 是目录，拒绝 mv 嵌套（备份保留）"; ok=0
+    else
     rm -f "$unit.restore-tmp" # 预置链接先删，cp 不写穿目标
-    if cp -a "$orig" "$unit.restore-tmp" 2>/dev/null && mv "$unit.restore-tmp" "$unit"; then
+    if cp -a "$orig" "$unit.restore-tmp" 2>/dev/null && mv -T "$unit.restore-tmp" "$unit"; then
       echo "已恢复安装前的 $svc.service 文件"
     else
       rm -f "$unit.restore-tmp"
       ufail "恢复原 unit 文件 $unit（备份保留 $orig）"; ok=0
+    fi
     fi
   else
     # 原本无 unit 文件（not-found/masked/linked 等）：删脚本 unit，按状态重建
@@ -56,19 +72,19 @@ restore_unit_orig() {
   case "$en" in
     enabled) systemctl unmask "$svc" >/dev/null 2>&1 || true
       systemctl enable "$svc" >/dev/null 2>&1 || { ufail "恢复 $svc enabled"; ok=0; }
-      [[ "$(systemctl is-enabled "$svc" 2>/dev/null || true)" == enabled ]] \
-        || { ufail "恢复 $svc enabled 实测不符（当前 $(systemctl is-enabled "$svc" 2>/dev/null || echo 未知)）"; ok=0; } ;;
+      [[ "$(svc_enabled_state "$svc")" == enabled ]] \
+        || { ufail "恢复 $svc enabled 实测不符（当前 $(svc_enabled_state "$svc")）"; ok=0; } ;;
     enabled-runtime) systemctl enable --runtime "$svc" >/dev/null 2>&1 || { ufail "恢复 $svc enabled-runtime"; ok=0; } ;;
     disabled) systemctl disable "$svc" >/dev/null 2>&1 || { ufail "恢复 $svc disabled"; ok=0; }
-      [[ "$(systemctl is-enabled "$svc" 2>/dev/null || true)" == disabled ]] \
-        || { ufail "恢复 $svc disabled 实测不符（当前 $(systemctl is-enabled "$svc" 2>/dev/null || echo 未知)）"; ok=0; } ;;
+      [[ "$(svc_enabled_state "$svc")" == disabled ]] \
+        || { ufail "恢复 $svc disabled 实测不符（当前 $(svc_enabled_state "$svc")）"; ok=0; } ;;
     masked) systemctl mask "$svc" >/dev/null 2>&1 || true
       # 实测为准：unit 文件已恢复为普通文件时 mask 可能失败/被拒，不能假报成功
-      [[ "$(systemctl is-enabled "$svc" 2>/dev/null || true)" == masked ]] \
-        || { ufail "恢复 $svc masked 实测不符（当前 $(systemctl is-enabled "$svc" 2>/dev/null || echo 未知)）"; ok=0; } ;;
+      [[ "$(svc_enabled_state "$svc")" == masked ]] \
+        || { ufail "恢复 $svc masked 实测不符（当前 $(svc_enabled_state "$svc")）"; ok=0; } ;;
     masked-runtime) systemctl mask --runtime "$svc" >/dev/null 2>&1 || true
-      [[ "$(systemctl is-enabled "$svc" 2>/dev/null || true)" == masked-runtime ]] \
-        || { ufail "恢复 $svc masked-runtime 实测不符（当前 $(systemctl is-enabled "$svc" 2>/dev/null || echo 未知)）"; ok=0; } ;;
+      [[ "$(svc_enabled_state "$svc")" == masked-runtime ]] \
+        || { ufail "恢复 $svc masked-runtime 实测不符（当前 $(svc_enabled_state "$svc")）"; ok=0; } ;;
     linked|linked-runtime)
       local link_dir=/etc/systemd/system
       [[ "$en" == linked-runtime ]] && link_dir=/run/systemd/system
@@ -82,7 +98,9 @@ restore_unit_orig() {
       fi ;;
     not-found|"") systemctl disable "$svc" >/dev/null 2>&1 || true
       rm -f "/etc/systemd/system/multi-user.target.wants/$svc.service" ;;
-    *) ufail "服务 $svc 原状态 $en 无完整恢复策略（static/indirect/generated/transient，未强行改动）"; ok=0 ;;
+    static|indirect|generated|transient)
+      [[ "$(svc_enabled_state "$svc")" == "$en" ]] || { ufail "服务 $svc 原状态 $en 当前 $(svc_enabled_state "$svc")（未强行改动）"; ok=0; } ;;
+    *) ufail "服务 $svc 原状态 $en 未知，无法恢复"; ok=0 ;;
   esac
   # 恢复原 active 状态（failed 无法精确还原，按 stop + 清标记）
   case "$ac" in
@@ -96,6 +114,10 @@ restore_unit_orig() {
     inactive|failed|deactivating|"") systemctl stop "$svc" >/dev/null 2>&1 || true
       [[ "$ac" == failed ]] && systemctl reset-failed "$svc" >/dev/null 2>&1 || true ;;
     *) ufail "服务 $svc 原运行状态 $ac 无法精确恢复"; ok=0 ;;
+  esac
+  case "$ac" in
+    active|activating) [[ "$(svc_active_state "$svc")" == active ]] || { ufail "恢复 $svc 运行实测不符（当前 $(svc_active_state "$svc")）"; ok=0; } ;;
+    inactive|failed|deactivating|"") [[ "$(svc_active_state "$svc")" != active ]] || { ufail "停止 $svc 实测不符（仍 active）"; ok=0; } ;;
   esac
   if [[ "$ok" == 1 ]]; then
     # 全部恢复成功才删备份
@@ -111,8 +133,12 @@ restore_unit_orig() {
 # 安全删目录：路径本身是符号链接时只删链接、目标保留并告警（rm -rf 跟随风险）
 safe_rm_dir() { # $1=路径 $2=说明
   if [[ -L "$1" ]]; then
-    rm -f "$1" && echo "$2 是符号链接，只删链接，目标 $(readlink "$1" 2>/dev/null || echo 未知) 保留" \
-      || ufail "删除符号链接 $1"
+    local _tgt; _tgt="$(readlink "$1" 2>/dev/null || echo 未知)"
+    if rm -f "$1"; then
+      ufail "$2 是符号链接，只删链接，目标 $_tgt 内容保留未删（手动核对）"
+    else
+      ufail "删除符号链接 $1"
+    fi
   elif [[ -e "$1" ]]; then
     rm -rf "$1" || ufail "删除 $2 $1"
   fi
@@ -120,24 +146,37 @@ safe_rm_dir() { # $1=路径 $2=说明
 # acme 清理：只移除 install 路径指向 /etc/ssl/node 的域名 conf（防续期重建已删证书），
 # 其他域名证书不动；无剩余证书时卸 cronjob。必须在删证书目录之前调用
 cleanup_acme_node_cert() {
-  [[ -x /root/.acme.sh/acme.sh ]] || return 0
-  local _conf _dir _dom _ecc
+  if [[ ! -x /root/.acme.sh/acme.sh ]]; then
+    [[ -d /root/.acme.sh ]] && ufail "acme.sh 不可执行，节点证书续期配置未清理（手动核对 /root/.acme.sh）"
+    return 0
+  fi
+  local _conf _dir _dom _ecc _le_dom
   for _conf in /root/.acme.sh/*/*.conf; do
     [[ -f "$_conf" ]] || continue
-    grep -q "Le_InstallCertPath='/etc/ssl/node" "$_conf" 2>/dev/null || continue
+    grep -Eq "^Le_(Real|Install)(Cert|Key|FullChain|CA)Path=['\"]?/etc/ssl/node(/|['\"])" "$_conf" 2>/dev/null || continue
     _dir="$(basename "$(dirname "$_conf")")"
     _ecc=""; _dom="$_dir"
-    if [[ "$_dir" == *_ecc ]]; then _ecc="--ecc"; _dom="${_dir%_ecc}"; fi
+    _le_dom="$(grep -E "^Le_Domain=" "$_conf" | head -1 | cut -d= -f2- | tr -d "'\"")"
+    [[ -n "$_le_dom" ]] && _dom="$_le_dom"
+    grep -Eq "^Le_Keylength=['\"]?ec-" "$_conf" && _ecc="--ecc"
+    if [[ "$_dir" == *_ecc ]]; then _ecc="--ecc"; [[ -z "${_le_dom:-}" ]] && _dom="${_dir%_ecc}"; fi
     # shellcheck disable=SC2086
-    /root/.acme.sh/acme.sh --remove -d "$_dom" $_ecc >/dev/null 2>&1 \
-      && echo "已移除 acme 证书配置 $_dom（续期不再重建节点证书）" \
-      || ufail "移除 acme 证书配置 $_dom（手动 acme.sh --remove -d $_dom $_ecc）"
+    if /root/.acme.sh/acme.sh --remove -d "$_dom" $_ecc >/dev/null 2>&1; then
+      echo "已移除 acme 证书配置 $_dom（续期不再重建节点证书）"
+      # --remove 只改名 conf，域名目录含私钥须删（校验非链接且在 acme 目录内）
+      local _cdir="/root/.acme.sh/$_dir"
+      if [[ -d "$_cdir" && ! -L "$_cdir" ]]; then
+        rm -rf "$_cdir" || ufail "删除 acme 域名目录 $_cdir（含私钥）"
+      fi
+    else
+      ufail "移除 acme 证书配置 $_dom（手动 acme.sh --remove -d $_dom $_ecc）"
+    fi
   done
   # 无剩余域名证书目录时卸续期 cron（有其他证书则保留 acme 与 cron）
-  if ! compgen -G '/root/.acme.sh/*/*.cer' >/dev/null; then
+  if ! compgen -G '/root/.acme.sh/*/*.conf' >/dev/null; then
     /root/.acme.sh/acme.sh --uninstall-cronjob >/dev/null 2>&1 \
       && echo "acme 无剩余证书，已卸续期 cron" \
-      || echo "acme 续期 cron 未卸（手动 crontab -l 核对 acme 行）" >&2
+      || ufail "acme 续期 cron 未卸（手动 crontab -l 核对 acme 行）"
   fi
 }
 
@@ -155,7 +194,7 @@ read -r choice
 uninstall_xui() {
   # 顺序：先停服务 -> ufw -> unit -> 程序/配置 -> bin 恢复 -> 原 unit 恢复
   # -> acme conf -> 证书 -> 汇总/标记。服务没停就删文件会被进程重写/占用
-  systemctl disable --now x-ui 2>/dev/null || true
+  stop_service_verified x-ui || return 1
   if command -v ufw >/dev/null && [ -f /etc/3x-ui-oneclick/ufw-rules.txt ]; then
     local _ufw_ok=1 _rule
     while read -r _rule; do
@@ -196,9 +235,11 @@ uninstall_xui() {
     ufail "/usr/bin/x-ui 已被替换（哈希与脚本记录不符），保留当前命令与备份不动"
   elif [ -e /etc/3x-ui-oneclick/bin-backup/x-ui.orig ] || [ -L /etc/3x-ui-oneclick/bin-backup/x-ui.orig ]; then
     # 原子恢复：先复制到同目录临时名再 mv 替换链接本身，不写穿当前链接目标
-    rm -f /usr/bin/x-ui.restore-tmp
-    if cp -a /etc/3x-ui-oneclick/bin-backup/x-ui.orig /usr/bin/x-ui.restore-tmp 2>/dev/null \
-       && mv /usr/bin/x-ui.restore-tmp /usr/bin/x-ui; then
+    if [[ -d /usr/bin/x-ui && ! -L /usr/bin/x-ui ]]; then
+      ufail "/usr/bin/x-ui 是目录，拒绝 mv 嵌套恢复（备份保留）"
+    elif rm -f /usr/bin/x-ui.restore-tmp \
+       && cp -a /etc/3x-ui-oneclick/bin-backup/x-ui.orig /usr/bin/x-ui.restore-tmp 2>/dev/null \
+       && mv -T /usr/bin/x-ui.restore-tmp /usr/bin/x-ui; then
       echo "已恢复安装前的 /usr/bin/x-ui"
       rm -f /etc/3x-ui-oneclick/x-ui-bin.sha256 /etc/3x-ui-oneclick/bin-backup/x-ui.orig
       rmdir /etc/3x-ui-oneclick/bin-backup 2>/dev/null || true
@@ -221,44 +262,79 @@ uninstall_xui() {
     cleanup_acme_node_cert
     safe_rm_dir /etc/ssl/node "证书目录"
   fi
-  rm -f /etc/3x-ui-oneclick/ufw-ports-pending.txt \
-        /etc/3x-ui-oneclick/install-mode \
-        /etc/3x-ui-oneclick/warp-reg-pending.json \
-        /etc/3x-ui-oneclick/cf-created.tsv
-  rm -f /root/3x-ui-dual-summary.txt
+  rm -f /etc/3x-ui-oneclick/ufw-ports-pending.txt /etc/3x-ui-oneclick/install-mode
+  rm -f /etc/3x-ui-oneclick/warp-reg-pending.json /etc/3x-ui-oneclick/warp-reg-pending.json.tmp \
+    || ufail "删除 WARP pending（含私钥）"
+  # cf-created.tsv 是云端资源清单，只卸 x-ui 时保留供手动清理 Tunnel/Access
+  rm -f /root/3x-ui-dual-summary.txt || ufail "删除汇总文件（含全部凭据）/root/3x-ui-dual-summary.txt"
   rmdir /etc/3x-ui-oneclick 2>/dev/null || true
-  printf '%s[+]%s 3x-ui 已卸载\n' "$C_GREEN" "$C_RESET"
+  (( ${#UNINSTALL_FAILS[@]} == 0 )) && printf '%s[+]%s 3x-ui 已卸载\n' "$C_GREEN" "$C_RESET" || echo "3x-ui 卸载有未完全恢复项（见上）" >&2
 }
 uninstall_cloudflared() {
   # 复用已有 Tunnel：保留服务与配置，只删标记（防全卸重装仍被标记污染）
   if [ -f /etc/3x-ui-oneclick/reused-tunnel ]; then
-    rm -f /etc/3x-ui-oneclick/reused-tunnel
-    echo "检测到复用已有 Tunnel：保留 cloudflared 服务与 /etc/cloudflared 不动（标记已清）"
+    echo "检测到复用已有 Tunnel：保留 cloudflared 服务与 /etc/cloudflared 不动（标记保留防重跑误删，下次安装会更新）"
     printf '%s[+]%s cloudflared 已保留（复用已有 Tunnel）\n' "$C_GREEN" "$C_RESET"
     return 0
   fi
+  # 所有权门：install-mode owner=owned / 脚本标记 unit / 接管备份 任一证明才删配置；
+  # 未知所有权（旧版/手动装）保留服务与配置，防删用户原 Tunnel
+  local _cf_owned=0 _im_owner=""
+  if [[ -f /etc/3x-ui-oneclick/install-mode ]]; then
+    _im_owner="$(awk -F'\t' '{print $6}' /etc/3x-ui-oneclick/install-mode)"
+  fi
+  [[ "$_im_owner" == owned ]] && _cf_owned=1
+  [[ -e /etc/3x-ui-oneclick/unit-backup/cloudflared.service.orig ]] && _cf_owned=1
+  if [[ -f /etc/systemd/system/cloudflared.service && ! -L /etc/systemd/system/cloudflared.service ]] \
+     && grep -q '3x-ui-oneclick managed' /etc/systemd/system/cloudflared.service 2>/dev/null; then
+    _cf_owned=1
+  fi
+  if [[ "$_cf_owned" != 1 ]]; then
+    ufail "cloudflared 所有权不明（无 owned 记录/脚本标记/接管备份），保留服务与 /etc/cloudflared 不动；确认是脚本所装后手动删除"
+    return 1
+  fi
   # 顺序：先停服务 -> 删脚本 unit -> 配置 -> 原 unit 恢复 -> apt 源/keyring
-  systemctl disable --now cloudflared 2>/dev/null || true
+  stop_service_verified cloudflared || return 1
   if [[ -f /etc/systemd/system/cloudflared.service && ! -L /etc/systemd/system/cloudflared.service ]] \
      && grep -q '3x-ui-oneclick managed' /etc/systemd/system/cloudflared.service 2>/dev/null; then
     rm -f /etc/systemd/system/cloudflared.service || ufail "删除脚本 cloudflared unit"
   else
     cloudflared service uninstall 2>/dev/null || true
   fi
-  safe_rm_dir /etc/cloudflared "cloudflared 配置目录"
-  safe_rm_dir /root/.cloudflared "cloudflared 用户目录"
+  rm -f /etc/cloudflared/tunnel.env /etc/cloudflared/tunnel.env.tmp
+  if ! rmdir /etc/cloudflared 2>/dev/null && [[ -d /etc/cloudflared ]]; then
+    ufail "/etc/cloudflared 仍有其他文件（可能其他 Tunnel 配置），保留未整删，手动核对"
+  fi
+  # /root/.cloudflared 可能含其他 Tunnel credentials，不整删
+  if [[ -d /root/.cloudflared ]]; then
+    echo "保留 /root/.cloudflared（可能含其他 Tunnel 凭据，手动核对）" >&2
+  fi
   restore_unit_orig cloudflared || true
   rm -f /etc/apt/sources.list.d/cloudflared.list \
         /usr/share/keyrings/cloudflare-main.gpg \
         /etc/3x-ui-oneclick/reused-tunnel
-  printf '%s[+]%s cloudflared 已卸载\n' "$C_GREEN" "$C_RESET"
+  (( ${#UNINSTALL_FAILS[@]} == 0 )) && printf '%s[+]%s cloudflared 已卸载\n' "$C_GREEN" "$C_RESET" || echo "cloudflared 卸载有未完全恢复项（见上）" >&2
 }
 uninstall_web() {
-  systemctl disable --now 3x-ui-web 2>/dev/null || true
+  local _web_owned=0
+  if [[ -f /etc/systemd/system/3x-ui-web.service && ! -L /etc/systemd/system/3x-ui-web.service ]] \
+     && grep -qE '3x-ui-oneclick|/root/3x-ui-oneclick' /etc/systemd/system/3x-ui-web.service 2>/dev/null; then
+    _web_owned=1
+  fi
+  [[ -f /root/3x-ui-oneclick/web/server.js ]] && _web_owned=1
+  if [[ "$_web_owned" != 1 && ( -e /root/3x-ui-oneclick || -e /etc/systemd/system/3x-ui-web.service ) ]]; then
+    ufail "Web UI 所有权不明（unit 无脚本标记且无 web/server.js），保留不动"
+    return 1
+  fi
+  stop_service_verified 3x-ui-web || return 1
   safe_rm_dir /root/3x-ui-oneclick "Web UI 目录"
+  if [[ ! -e /etc/systemd/system/x-ui.service && ! -d /usr/local/x-ui ]]; then
+    cleanup_acme_node_cert
+    safe_rm_dir /etc/ssl/node "证书目录"
+  fi
   rm -f /etc/systemd/system/3x-ui-web.service || ufail "删除 Web UI unit"
   systemctl daemon-reload >/dev/null 2>&1 || ufail "systemctl daemon-reload（Web UI）"
-  printf '%s[+]%s Web UI 已卸载\n' "$C_GREEN" "$C_RESET"
+  (( ${#UNINSTALL_FAILS[@]} == 0 )) && printf '%s[+]%s Web UI 已卸载\n' "$C_GREEN" "$C_RESET" || echo "Web UI 卸载有未完全恢复项（见上）" >&2
 }
 
 case "$choice" in
