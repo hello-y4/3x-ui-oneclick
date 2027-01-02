@@ -64,7 +64,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.29.16"
+SCRIPT_VERSION="2.29.17"
 DRY_RUN=0
 SELF_TEST=0
 SELF_TEST_SCENARIOS=0
@@ -86,12 +86,12 @@ die()  { printf '\033[1;31m[x]\033[0m %s\n' "$*" >&2; exit 1; }
 
 # 安装成功后清理残余：临时目录/下载文件、wget 副本、旧备份目录（不动汇总/Clash/证书/配置）
 cleanup_residuals() {
-  [[ -n "${TMPDIR_WORK:-}" ]] && rm -rf "$TMPDIR_WORK"
-  # 只删本脚本相关文件，绝不通配扫描用户其他备份
-  rm -f /tmp/install-3x-ui-dual.sh /tmp/install-3x-ui-dual.sh.[0-9]* \
-    /tmp/install-web.sh /tmp/swap.sh /tmp/ssh_port.sh
-  rm -rf /root/3x-ui-backup-*
-  log "已清理残余临时/备份文件"
+  # 只删本脚本本次运行记录在案的路径，不通配推断所有权（用户同名备份/临时文件不动）
+  if [[ -n "${TMPDIR_WORK:-}" && "$TMPDIR_WORK" == /tmp/tmp.* ]]; then rm -rf "$TMPDIR_WORK"; fi
+  if [[ -n "${BACKUP_DIR:-}" && "$BACKUP_DIR" == /root/3x-ui-backup-* && -f "$BACKUP_DIR/.rollback-ready" ]]; then
+    rm -rf "$BACKUP_DIR"
+  fi
+  log "已清理本次残余临时/备份文件"
 }
 
 # 输入校验：IPv4 用 ipaddress 严格判断（无 python3 时逐段查范围）
@@ -113,7 +113,9 @@ ufw_rule_exists() { # $1=端口/协议 如 443/tcp
 }
 # 证书复用前查有效期：至少还剩 1 天才复用
 cert_still_valid() { [[ -f "$1" ]] && openssl x509 -checkend 86400 -noout -in "$1" >/dev/null 2>&1; }
-# acme.sh 固定版本安装：下载官方 release tarball，校验包内含 acme.sh 再装（不编造哈希）
+# acme.sh 固定版本安装：下载官方 release tarball，校验包结构/版本再装。
+# 注意：固定版本+结构检查+记录下载包 sha256 只是版本与完整性记录，
+# 上游无独立签名/预期哈希可比对，不构成独立来源认证（HTTPS 传输信任 GitHub）。
 ACME_VERSION="${ACME_VERSION:-3.1.8}"
 install_acme() { # $1=邮箱(可空)；已装则跳过；失败返回非零
   [[ -x /root/.acme.sh/acme.sh ]] && return 0
@@ -126,6 +128,7 @@ install_acme() { # $1=邮箱(可空)；已装则跳过；失败返回非零
   if ! tar -tzf "$_tmp/acme.tar.gz" | grep -qE '(^|/)acme\.sh$'; then
     warn "acme.sh 安装包结构异常（包内无 acme.sh），已停止"; rm -rf "$_tmp"; return 1
   fi
+  log "acme.sh 安装包 sha256（记录用，非独立来源认证）: $(sha256sum "$_tmp/acme.tar.gz" 2>/dev/null | awk '{print $1}')"
   tar -xzf "$_tmp/acme.tar.gz" -C "$_tmp" || { rm -rf "$_tmp"; return 1; }
   local _dir="$_tmp/acme.sh-${ACME_VERSION}"
   [[ -f "$_dir/acme.sh" ]] || _dir="$(dirname "$(find "$_tmp" -maxdepth 2 -name acme.sh | head -1)")"
@@ -627,10 +630,16 @@ if [[ "$SELF_TEST_SCENARIOS" == 1 ]]; then
       ACME_EMAIL=admin@example.com \
       bash "$0" --dry-run </dev/null >"$_tmp_out" 2>&1 &
     local _pid=$!; _scen_pid="$_pid"
-    if ! wait "$_pid"; then _scen_pid=""
-      warn "场景失败（退出非零或超时12s）: $_name"; rm -f "$_tmp_out"; _scen_fail=1; return
+    local _rc=0; wait "$_pid" || _rc=$?
+    _scen_pid=""
+    if [[ $_rc -ne 0 ]]; then
+      [[ $_rc -eq 124 ]] && warn "场景失败（超时12s）: $_name" || warn "场景失败（退出码 $_rc）: $_name"
+      rm -f "$_tmp_out"; _scen_fail=1; return
     fi
-    _scen_pid=""; _out="$(cat "$_tmp_out")"; rm -f "$_tmp_out"; _scen_tmp=""
+    _out="$(cat "$_tmp_out")"; rm -f "$_tmp_out"; _scen_tmp=""
+    if grep -q '\[x\]' <<<"$_out"; then
+      warn "场景失败（输出含错误标记）: $_name"; _scen_fail=1; return
+    fi
     if ! grep -qF "$_expect" <<<"$_out"; then
       warn "场景失败（计划缺「$_expect」）: $_name"; _scen_fail=1; return
     fi
@@ -742,7 +751,19 @@ if [[ "$SELF_TEST" == 1 ]]; then
   grep -q 'masked|masked-runtime' "$0" || die "self-test 失败：服务状态应补 masked/linked/not-found"
   grep -q 'api_post_reg' "$0" || die "self-test 失败：WARP 注册应单次执行不重试"
   grep -q '_scen_cleanup' "$0" || die "self-test 失败：场景测试应有 trap 清理"
-  grep -q 'timeout 12s' "$0" || die "self-test 失败：场景测试应有 timeout" 
+  grep -q 'timeout 12s' "$0" || die "self-test 失败：场景测试应有 timeout"
+  grep -q 'trap on_exit EXIT' "$0" || die "self-test 失败：回滚应挂 EXIT 统一入口（die 不触发 ERR）"
+  grep -q 'ROLLBACK_DONE' "$0" || die "self-test 失败：回滚应防重复"
+  grep -q 'RB_FAILURES' "$0" || die "self-test 失败：回滚应输出失败清单"
+  if grep -q 'Authorization: Bearer $CF_API''_TOKEN' "$0"; then
+    die "self-test 失败：CF token 不应进 curl 命令行参数"
+  fi
+  grep -q 'dns-before.tsv' "$0" || die "self-test 失败：DNS 应记录原记录供回滚"
+  grep -q 'crontab-before' "$0" || die "self-test 失败：应记录 root crontab 原状态"
+  grep -q '/run/systemd/system' "$0" || die "self-test 失败：linked-runtime 应恢复到 /run"
+  if grep -q 'rm -rf /root/3x-ui-back''up' "$0"; then
+    die "self-test 失败：清理不应通配删备份目录"
+  fi
   grep -q 'ufw-before.txt' "$0" || die "self-test 失败：回滚应记防火墙清单"
   grep -q 'self-test-lifecycle' "$0" || die "self-test 失败：缺生命周期自检"
   grep -q -- '--connect-timeout 10 --max-time 600' "$0" || die "self-test 失败：下载应统一超时"
@@ -997,13 +1018,16 @@ fi
 if [[ "$IP_MODE" == 0 && -n "${CF_API_TOKEN:-}" ]]; then
   # Zone ID 与 Account ID 都从 zones 查询自动取，不交互询问
   _zone_name="$DOMAIN"; _zone_resp=""
+  # token 走 600 权限 curl 配置文件，不进命令行参数（防进程列表泄露）
+  _cf_cfg="$(mktemp)"; chmod 600 "$_cf_cfg"
+  printf 'header = "Authorization: Bearer %s"\n' "$CF_API_TOKEN" >"$_cf_cfg"
   while [[ "$_zone_name" == *.* ]]; do
-    _zone_resp="$(curl -fsSL --max-time 15 \
-      -H "Authorization: Bearer $CF_API_TOKEN" \
+    _zone_resp="$(curl -fsSL --max-time 15 -K "$_cf_cfg" \
       "https://api.cloudflare.com/client/v4/zones?name=$_zone_name" || true)"
     grep -q '"id"' <<<"$_zone_resp" && break
     _zone_name="${_zone_name#*.}"
   done
+  rm -f "$_cf_cfg"
   if [[ -z "${CF_ZONE_ID:-}" ]]; then
     CF_ZONE_ID="$(grep -o '"id"[[:space:]]*:[[:space:]]*"[a-f0-9]*"' <<<"$_zone_resp" \
       | head -1 | cut -d'"' -f4 || true)"
@@ -1153,13 +1177,36 @@ if [[ "$NEED_HY2" == 1 ]] && port_busy_other udp "$NODE_PORT"; then die "UDP $NO
 
 TMPDIR_WORK="$(mktemp -d)"
 chmod 700 "$TMPDIR_WORK"
-trap 'rm -rf "$TMPDIR_WORK"' EXIT
+# P0：统一 EXIT 入口。显式 exit 1（die）不触发 ERR trap，故回滚挂 EXIT 按退出码分流：
+# 成功(INSTALL_DONE=1)/未武装(校验/取消阶段 die)不回滚；武装后任何非零退出
+# （die/ERR/INT/TERM）只回滚一次（ROLLBACK_DONE 防重复）。
+INSTALL_ARMED=1; INSTALL_DONE=0; ROLLBACK_DONE=0; FAIL_LINE=""
+on_exit() {
+  local _rc=$?
+  trap - EXIT ERR INT TERM
+  if [[ $_rc -ne 0 && "${INSTALL_ARMED:-0}" == 1 && "${INSTALL_DONE:-0}" == 0 && "${ROLLBACK_DONE:-0}" == 0 ]]; then
+    ROLLBACK_DONE=1
+    # on_install_error 在快照函数之后才定义；快照阶段 die 时它还不存在，此时系统未改动，只提示
+    if declare -F on_install_error >/dev/null; then
+      on_install_error "${FAIL_LINE:-未知}" "$_rc"
+    else
+      warn "安装在回滚机制就绪前失败（退出码 $_rc），系统未改动"
+    fi
+  fi
+  [[ -n "${TMPDIR_WORK:-}" && "$TMPDIR_WORK" == /tmp/tmp.* ]] && rm -rf "$TMPDIR_WORK"
+  exit "$_rc"
+}
+trap on_exit EXIT
+trap 'FAIL_LINE=$LINENO' ERR
+trap 'exit 130' INT
+trap 'exit 143' TERM
 # 回滚快照：manifest 记录路径存在性/权限，服务记录 enabled/active；restore 删除新产生文件
 ROLLBACK_PATHS=(
   /usr/local/x-ui /usr/bin/x-ui /etc/x-ui
   /etc/systemd/system/x-ui.service /etc/systemd/system/cloudflared.service
   /etc/ssl/node /etc/cloudflared /etc/3x-ui-oneclick
   /root/3x-ui-dual-summary.txt /etc/apt/sources.list.d/cloudflared.list
+  /usr/share/keyrings/cloudflare-main.gpg
 )
 snapshot_rollback() {
   BACKUP_DIR="/root/3x-ui-backup-$(date +%Y%m%d%H%M%S)"
@@ -1183,7 +1230,7 @@ snapshot_rollback() {
     fi
   done
   : >"$BACKUP_DIR/services.tsv"
-  for svc in x-ui cloudflared; do
+  for svc in x-ui cloudflared cron; do
     printf '%s\t%s\t%s\t%s\n' "$svc" \
       "$(systemctl is-enabled "$svc" 2>/dev/null || echo not-found)" \
       "$(systemctl is-active "$svc" 2>/dev/null || echo inactive)" \
@@ -1200,11 +1247,18 @@ snapshot_rollback() {
   for db in /etc/x-ui/x-ui.db /usr/local/x-ui/x-ui.db; do
     [[ -f "$db" ]] && cp -a "$db" "$BACKUP_DIR/"
   done
+  # 外部系统修改记录：cloudflared 源 .bak 既有清单、root crontab（acme cronjob 会改）
+  compgen -G '/etc/apt/sources.list.d/cloudflared.list.bak-*' >"$BACKUP_DIR/cloudflared-bak-before.txt" || : >"$BACKUP_DIR/cloudflared-bak-before.txt"
+  if crontab -l >"$BACKUP_DIR/crontab-before.txt" 2>/dev/null; then echo 1 >"$BACKUP_DIR/crontab-existed"
+  else : >"$BACKUP_DIR/crontab-before.txt"; echo 0 >"$BACKUP_DIR/crontab-existed"; fi
   touch "$BACKUP_DIR/.rollback-ready"
   log "已有安装完整快照已备份到 $BACKUP_DIR（证书/WARP数据在DB与配置目录内，失败自动回滚）"
 }
 restore_rollback() {
   local exists mode idx path svc enabled active fragment _rule
+  local -a RB_FAILURES=()
+  rb_fail() { RB_FAILURES+=("$1"); warn "回滚失败: $1"; }
+  rb_run() { local _desc="$1"; shift; "$@" >/dev/null 2>&1 || rb_fail "$_desc"; }
   # 防火墙类：先把本次规则清单存独立文件（manifest 恢复会删/还原 ufw-rules.txt，顺序不能反）
   cp -a /etc/3x-ui-oneclick/ufw-rules.txt "$BACKUP_DIR/ufw-rules-this-run.txt" 2>/dev/null || : >"$BACKUP_DIR/ufw-rules-this-run.txt"
   if command -v ufw >/dev/null && [[ -s "$BACKUP_DIR/ufw-rules-this-run.txt" ]]; then
@@ -1212,7 +1266,7 @@ restore_rollback() {
       [[ -n "$_rule" ]] || continue
       grep -qxF "$_rule" "$BACKUP_DIR/ufw-rules-before.txt" 2>/dev/null && continue
       grep -qxF "$_rule" "$BACKUP_DIR/ufw-before.txt" 2>/dev/null && continue
-      ufw delete allow "$_rule" >/dev/null 2>&1 || true
+      rb_run "ufw 删除规则 $_rule" ufw delete allow "$_rule"
     done <"$BACKUP_DIR/ufw-rules-this-run.txt"
   fi
   systemctl stop x-ui cloudflared >/dev/null 2>&1 || true
@@ -1223,59 +1277,116 @@ restore_rollback() {
       /etc/systemd/system/x-ui.service|/etc/systemd/system/cloudflared.service|\
       /etc/ssl/node|/etc/ssl/node/*|/etc/cloudflared|/etc/cloudflared/*|\
       /etc/3x-ui-oneclick|/etc/3x-ui-oneclick/*|/root/3x-ui-dual-summary.txt|\
-      /etc/apt/sources.list.d/cloudflared.list|/root/.acme.sh|/root/.acme.sh/*) ;;
+      /etc/apt/sources.list.d/cloudflared.list|/usr/share/keyrings/cloudflare-main.gpg|/root/.acme.sh|/root/.acme.sh/*) ;;
       *) warn "回滚跳过白名单外路径: ${path:-<空>}"; continue ;;
     esac
-    rm -rf "$path"
+    rm -rf "$path" || rb_fail "删除 $path"
     if [[ "$exists" == 1 ]]; then
-      mkdir -p "$(dirname "$path")"
-      cp -a "$BACKUP_DIR/snapshot/$idx" "$path"
-      chmod "$mode" "$path" 2>/dev/null || true
+      mkdir -p "$(dirname "$path")" || rb_fail "建目录 $(dirname "$path")"
+      if [[ ! -e "$BACKUP_DIR/snapshot/$idx" && ! -L "$BACKUP_DIR/snapshot/$idx" ]]; then
+        rb_fail "备份缺失 $BACKUP_DIR/snapshot/$idx（原 $path 未恢复）"
+      else
+        cp -a "$BACKUP_DIR/snapshot/$idx" "$path" || rb_fail "恢复文件 $path"
+        chmod "$mode" "$path" 2>/dev/null || rb_fail "恢复权限 $mode $path"
+      fi
     fi
   done < <(tac "$BACKUP_DIR/manifest.tsv")
-  systemctl daemon-reload >/dev/null 2>&1 || true
+  rb_run "systemctl daemon-reload" systemctl daemon-reload
   while IFS=$'\t' read -r svc enabled active fragment; do
     case "$enabled" in
-      enabled) systemctl unmask "$svc" >/dev/null 2>&1 || true; systemctl enable "$svc" >/dev/null 2>&1 || true ;;
-      enabled-runtime) systemctl enable --runtime "$svc" >/dev/null 2>&1 || true ;;
-      masked|masked-runtime) systemctl mask "$svc" >/dev/null 2>&1 || true ;;
+      enabled) systemctl unmask "$svc" >/dev/null 2>&1 || true; rb_run "enable $svc" systemctl enable "$svc" ;;
+      enabled-runtime) rb_run "enable --runtime $svc" systemctl enable --runtime "$svc" ;;
+      masked) rb_run "mask $svc" systemctl mask "$svc" ;;
+      masked-runtime) rb_run "mask --runtime $svc" systemctl mask --runtime "$svc" ;;
       linked|linked-runtime)
-        # linked: unit 是指向 FragmentPath 的链接；fragment 为空/不存在/即目标本身时不强行重建
-        if [[ -n "${fragment:-}" && -f "$fragment" && "$fragment" != "/etc/systemd/system/$svc.service" ]]; then
-          ln -sf "$fragment" "/etc/systemd/system/$svc.service" 2>/dev/null || true
+        # linked 持久链接在 /etc，linked-runtime 运行时链接在 /run，位置不能混
+        local _link_dir=/etc/systemd/system
+        [[ "$enabled" == linked-runtime ]] && _link_dir=/run/systemd/system
+        if [[ -n "${fragment:-}" && -f "$fragment" && "$fragment" != "$_link_dir/$svc.service" ]]; then
+          rb_run "重建链接 $_link_dir/$svc.service -> $fragment" ln -sf "$fragment" "$_link_dir/$svc.service"
         else
-          warn "服务 $svc 原为 $enabled 但 FragmentPath 不可用（${fragment:-空}），链接关系未恢复"
+          rb_fail "服务 $svc 原为 $enabled 但 FragmentPath 不可用（${fragment:-空}），链接未恢复"
         fi ;;
       not-found) systemctl stop "$svc" >/dev/null 2>&1 || true; systemctl disable "$svc" >/dev/null 2>&1 || true
         rm -f "/etc/systemd/system/multi-user.target.wants/$svc.service" ;;
-      *) systemctl disable "$svc" >/dev/null 2>&1 || true ;; # disabled/static/indirect 等
+      disabled) rb_run "disable $svc" systemctl disable "$svc" ;;
+      *) rb_fail "服务 $svc 原状态 $enabled 无完整恢复策略（static/indirect/generated/transient，未强行改动）" ;;
     esac
     case "$active" in
-      active) systemctl restart "$svc" >/dev/null 2>&1 || true ;;
-      inactive|failed) systemctl stop "$svc" >/dev/null 2>&1 || true
+      active|activating) rb_run "restart $svc" systemctl restart "$svc" ;;
+      inactive|failed|deactivating) rb_run "stop $svc" systemctl stop "$svc"
         # failed 无法精确还原（失败原因/计数不可重建），按 inactive 处理并清失败标记
         [[ "$active" == failed ]] && systemctl reset-failed "$svc" >/dev/null 2>&1 || true ;;
     esac
   done <"$BACKUP_DIR/services.tsv"
+  # 外部修改恢复：删本次新建的 cloudflared 源 .bak（既有不动）、恢复 root crontab
+  local _bak
+  for _bak in /etc/apt/sources.list.d/cloudflared.list.bak-*; do
+    [[ -e "$_bak" ]] || continue
+    grep -qxF "$_bak" "$BACKUP_DIR/cloudflared-bak-before.txt" 2>/dev/null && continue
+    rm -f "$_bak" || rb_fail "删除本次 cloudflared 源备份 $_bak"
+  done
+  if [[ "$(cat "$BACKUP_DIR/crontab-existed" 2>/dev/null)" == 1 ]]; then
+    crontab "$BACKUP_DIR/crontab-before.txt" 2>/dev/null || rb_fail "恢复 root crontab"
+  elif crontab -l 2>/dev/null | grep -q 'acme.sh'; then
+    # 原无 crontab：只摘 acme 行，摘空则删 crontab，不碰其他行
+    local _cron_left; _cron_left="$(crontab -l 2>/dev/null | grep -v 'acme.sh' || true)"
+    if [[ -n "$_cron_left" ]]; then printf '%s\n' "$_cron_left" | crontab - 2>/dev/null || rb_fail "摘除 acme cron 行"
+    else crontab -r 2>/dev/null || rb_fail "删除本次新建 root crontab"; fi
+  fi
+  if (( ${#RB_FAILURES[@]} > 0 )); then
+    warn "回滚有 ${#RB_FAILURES[@]} 项失败（备份保留在 $BACKUP_DIR，手动处理）："
+    printf '  - %s\n' "${RB_FAILURES[@]}" >&2
+    return 1
+  fi
+  log "回滚各项恢复均成功"
+}
+restore_dns_before() {
+  # DNS 原记录恢复：原有记录 PUT 回原值；本次新建且仍指向本机 IP 的 DELETE
+  [[ -n "${CF_API_TOKEN:-}" && -f "${TMPDIR_WORK:-}/dns-before.tsv" ]] || return 0
+  declare -F cf_api >/dev/null || return 0
+  local _h _id _content _ttl _proxied
+  while IFS=$'\t' read -r _h _id _content _ttl _proxied; do
+    [[ -n "$_h" ]] || continue
+    if [[ -n "$_id" ]]; then
+      jq -n --arg name "$_h" --arg content "$_content" --argjson ttl "${_ttl:-1}" \
+        --argjson proxied "${_proxied:-false}" \
+        '{type:"A",name:$name,content:$content,ttl:$ttl,proxied:$proxied}' >"$TMPDIR_WORK/dns-restore.json"
+      cf_api PUT "/zones/$CF_ZONE_ID/dns_records/$_id" "$TMPDIR_WORK/dns-restore.json" >/dev/null 2>&1 \
+        && warn "DNS A 记录 $_h 已恢复原值 $_content" \
+        || warn "DNS A 记录 $_h 恢复原值失败，手动到 Cloudflare 核对（原 $_content）"
+    else
+      local _now_id _now_content
+      _now_id="$(cf_api GET "/zones/$CF_ZONE_ID/dns_records?type=A&name=$_h" 2>/dev/null | jq -r '.result[0].id // empty' 2>/dev/null || true)"
+      _now_content="$(cf_api GET "/zones/$CF_ZONE_ID/dns_records?type=A&name=$_h" 2>/dev/null | jq -r '.result[0].content // empty' 2>/dev/null || true)"
+      if [[ -n "$_now_id" && "$_now_content" == "${PUBLIC_IP:-}" ]]; then
+        cf_api DELETE "/zones/$CF_ZONE_ID/dns_records/$_now_id" >/dev/null 2>&1 \
+          && warn "DNS A 记录 $_h 为本次新建，已删除" \
+          || warn "DNS A 记录 $_h 本次新建删除失败，手动到 Cloudflare 删除"
+      fi
+    fi
+  done <"$TMPDIR_WORK/dns-before.tsv"
 }
 on_install_error() {
-  local line="$1"
+  local line="$1" rc="${2:-1}"
   set +e
-  warn "脚本在第 $line 行出错，已停止。修复后可重跑（已有安装需 RECONFIGURE=1）"
+  warn "脚本在第 $line 行出错（退出码 $rc），已停止。修复后可重跑（已有安装需 RECONFIGURE=1）"
+  restore_dns_before
   if [[ "${EXISTING:-0}" == 1 && -n "${BACKUP_DIR:-}" && -f "$BACKUP_DIR/.rollback-ready" ]]; then
     warn "回滚旧安装完整快照（备份 $BACKUP_DIR）…"
-    restore_rollback
-    systemctl is-active --quiet x-ui \
-      && warn "已回滚旧配置/二进制/证书/unit 并恢复服务状态" \
-      || warn "回滚完成但 x-ui 未运行（原状态或需手动查 systemctl status x-ui），备份在 $BACKUP_DIR"
+    if restore_rollback; then
+      systemctl is-active --quiet x-ui \
+        && warn "已回滚旧配置/二进制/证书/unit 并恢复服务状态" \
+        || warn "回滚完成但 x-ui 未运行（原状态或需手动查 systemctl status x-ui），备份在 $BACKUP_DIR"
+    else
+      warn "回滚未完全成功，失败清单见上，备份在 $BACKUP_DIR"
+    fi
   elif [[ "${EXISTING:-0}" == 1 ]]; then
-    warn "尝试恢复旧 x-ui 服务…"
-    systemctl restart x-ui >/dev/null 2>&1 \
-      && warn "旧 x-ui 服务已重启" \
-      || warn "旧 x-ui 服务重启失败，手动查 systemctl status x-ui"
+    warn "快照未完成（系统尚未被改动或备份不完整），不执行不完整回滚；备份目录 ${BACKUP_DIR:-无}"
+  else
+    warn "首次安装未完成，可能残留半成品（/usr/local/x-ui、/etc/x-ui、cloudflared 源等），修复后重跑或用卸载脚本清理"
   fi
 }
-trap 'on_install_error "$LINENO"' ERR
 BACKUP_DIR=""
 if [[ "$EXISTING" == 1 ]]; then
   snapshot_rollback
@@ -1342,10 +1453,17 @@ cf_api() { # $1=方法 $2=路径 $3=JSON 文件（可空）
 if [[ "$IP_MODE" == 0 && -n "${CF_API_TOKEN:-}" ]]; then
   if [[ "$MODE" == pure ]]; then DNS_HOSTS=("$DOMAIN")
   else DNS_HOSTS=("$NODE_HOST"); fi
+  : >"$TMPDIR_WORK/dns-before.tsv"
   for _h in "${DNS_HOSTS[@]}"; do
     log "创建/更新 A 记录 $_h -> $PUBLIC_IP（灰云）"
-    existing_id="$(cf_api GET "/zones/$CF_ZONE_ID/dns_records?type=A&name=$_h" \
-      | jq -r '.result[0].id // empty' 2>/dev/null || true)"
+    _dns_before="$(cf_api GET "/zones/$CF_ZONE_ID/dns_records?type=A&name=$_h" 2>/dev/null || true)"
+    existing_id="$(jq -r '.result[0].id // empty' <<<"$_dns_before" 2>/dev/null || true)"
+    # 记录原记录（失败回滚 PUT 回原值；原无记录记空 id，失败删本次新建）
+    printf '%s\t%s\t%s\t%s\t%s\n' "$_h" "$existing_id" \
+      "$(jq -r '.result[0].content // empty' <<<"$_dns_before" 2>/dev/null || true)" \
+      "$(jq -r '.result[0].ttl // 1' <<<"$_dns_before" 2>/dev/null || echo 1)" \
+      "$(jq -r '.result[0].proxied // false' <<<"$_dns_before" 2>/dev/null || echo false)" \
+      >>"$TMPDIR_WORK/dns-before.tsv"
     jq -n --arg name "$_h" --arg ip "$PUBLIC_IP" \
       '{type:"A",name:$name,content:$ip,ttl:1,proxied:false}' >"$TMPDIR_WORK/dns.json"
     if [[ -n "$existing_id" ]]; then
@@ -2176,7 +2294,7 @@ sub_code="$(curl -sk -o /dev/null -w '%{http_code}' --max-time 5 \
   || warn "本机订阅返回 $sub_code（入站跳过创建时 subId 不匹配属正常）"
 
 write_summary
-trap - ERR
+INSTALL_DONE=1  # 此后失败不回滚（UFW/清理阶段），EXIT 入口按此分流
 log "完成。汇总（含全部凭据）已写到 $SUMMARY"
 echo
 cat "$SUMMARY"
