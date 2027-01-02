@@ -1,0 +1,6 @@
+node_modules
+.admin-token
+.settings-key
+settings.json
+jobs.enc
+worker

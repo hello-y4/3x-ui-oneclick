@@ -3,48 +3,48 @@
 # 用法: curl -fsSL https://raw.githubusercontent.com/hello-y4/3x-ui-oneclick/main/set-admin-password.sh -o /tmp/set-admin-password.sh && sudo bash /tmp/set-admin-password.sh
 set -eu
 [ "$(id -u)" -eq 0 ] || { echo "请用 sudo 运行"; exit 1; }
-
-if [[ -t 1 ]]; then
-  C_RESET=$'\033[0m' C_BOLD=$'\033[1m' C_DIM=$'\033[2m'
-  C_CYAN=$'\033[1;36m' C_GREEN=$'\033[1;32m' C_YELLOW=$'\033[1;33m' C_RED=$'\033[1;31m'
-else
-  C_RESET="" C_BOLD="" C_DIM="" C_CYAN="" C_GREEN="" C_YELLOW="" C_RED=""
-fi
-ui_line()  { printf '%s━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━%s\n' "$C_CYAN" "$C_RESET"; }
-ui_title() { printf '\n'; ui_line; printf '  %s%s%s\n' "$C_BOLD" "$1" "$C_RESET"; ui_line; }
-ui_opt() { # $1=编号 $2=标题 $3=说明 $4=徽标(可空) $5=编号颜色(默认黄)
-  printf '  %s[%s]%s %s%s%s' "${5:-$C_YELLOW}" "$1" "$C_RESET" "$C_BOLD" "$2" "$C_RESET"
-  [[ -n "${4:-}" ]] && printf ' %s（%s）%s' "$C_GREEN" "$4" "$C_RESET"
-  printf '\n'
-  if [[ -n "${3:-}" ]]; then printf '      %s%s%s\n' "$C_DIM" "$3" "$C_RESET"; fi
-  return 0
-}
-ui_ask() { printf '  %s›%s %s%s%s' "$C_CYAN" "$C_RESET" "$C_BOLD" "$1" "$C_RESET"; }
-
+if [[ -t 1 ]]; then C_R=$'\033[0m' C_B=$'\033[1m' C_D=$'\033[2m' C_C=$'\033[1;36m' C_RED=$'\033[1;31m'
+else C_R="" C_B="" C_D="" C_C="" C_RED=""; fi
+ui_ask() { printf '  %s›%s %s%s%s' "$C_C" "$C_R" "$C_B" "$1" "$C_R"; }
 pw="${ADMIN_PASSWORD:-}"
 if [ -z "$pw" ]; then
-  ui_title "设置管理员密码"
-  ui_ask "输入管理员密码"
-  printf ' %s（至少 8 位，输入时不显示）%s: ' "$C_DIM" "$C_RESET"
-  read -r -s pw; echo
-  ui_ask "再输一次确认"
-  printf ' %s（不显示）%s: ' "$C_DIM" "$C_RESET"
-  read -r -s pw2; echo
-  [ "$pw" = "$pw2" ] || { printf '%s两次不一致%s\n' "$C_RED" "$C_RESET"; exit 1; }
+  printf '\n%s━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━%s\n  %s设置管理员密码%s\n%s━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━%s\n' \
+    "$C_C" "$C_R" "$C_B" "$C_R" "$C_C" "$C_R"
+  ui_ask "输入管理员密码"; printf ' %s（至少 8 位，输入时不显示）%s: ' "$C_D" "$C_R"
+  IFS= read -r -s pw; echo
+  ui_ask "再输一次确认"; printf ' %s（不显示）%s: ' "$C_D" "$C_R"
+  IFS= read -r -s pw2; echo
+  [ "$pw" = "$pw2" ] || { printf '%s两次不一致%s\n' "$C_RED" "$C_R"; exit 1; }
 fi
+# 换行会让 chpasswd 把后面的行当成别的用户一起改，必须拒绝
+case "$pw" in *$'\n'*|*$'\r'*) echo "密码不能含换行"; exit 1 ;; esac
 [ "${#pw}" -ge 8 ] || { echo "密码至少 8 位"; exit 1; }
-
-echo "root:$pw" | chpasswd
-
-# 开启 SSH 密码登录
-sed -i 's/^#\?PasswordAuthentication.*/PasswordAuthentication yes/' /etc/ssh/sshd_config
-sed -i 's/^#\?PermitRootLogin.*/PermitRootLogin yes/' /etc/ssh/sshd_config
-grep -q '^PasswordAuthentication' /etc/ssh/sshd_config || echo 'PasswordAuthentication yes' >> /etc/ssh/sshd_config
-grep -q '^PermitRootLogin' /etc/ssh/sshd_config || echo 'PermitRootLogin yes' >> /etc/ssh/sshd_config
-# 云厂商 drop-in 可能覆盖，一并改
-for f in /etc/ssh/sshd_config.d/*.conf; do
-  [ -f "$f" ] && sed -i 's/^PasswordAuthentication.*/PasswordAuthentication yes/;s/^PermitRootLogin.*/PermitRootLogin yes/' "$f"
-done
-
-systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null || service ssh restart
+printf 'root:%s\n' "$pw" | chpasswd
+unset pw pw2 ADMIN_PASSWORD
+# 开启 SSH 密码登录：标记块插到 sshd_config 最顶部（sshd 先读到的值生效，压过 Include/Match）；
+# 改前备份，sshd -t/-T 验证不过就回滚，绝不带着坏配置重启 SSH。
+CFG=/etc/ssh/sshd_config; BAK="$(mktemp /etc/ssh/.sshd_config.bak.XXXXXX)"; cp -a "$CFG" "$BAK"
+rollback() { cp -a "$BAK" "$CFG"; rm -f "$BAK"; }
+TMP="$(mktemp /etc/ssh/.sshd_config.new.XXXXXX)"
+{
+  printf '# 3x-ui-oneclick admin login\nPasswordAuthentication yes\nPermitRootLogin yes\n'
+  awk '/^# 3x-ui-oneclick admin login$/{skip=3} skip>0{skip--;next} {print}' "$CFG"
+} >"$TMP"
+chmod --reference="$CFG" "$TMP" 2>/dev/null || chmod 600 "$TMP"
+mv -T "$TMP" "$CFG"
+SSHD="$(command -v sshd || echo /usr/sbin/sshd)"
+"$SSHD" -t 2>/dev/null || { rollback; echo "sshd 配置验证失败，已回滚（密码已改，SSH 配置未动）" >&2; exit 1; }
+eff="$("$SSHD" -T 2>/dev/null || true)"
+{ grep -qx 'passwordauthentication yes' <<<"$eff" && grep -qx 'permitrootlogin yes' <<<"$eff"; } \
+  || { rollback; echo "SSH 生效值不是密码登录（可能被 AuthenticationMethods 等限制），已回滚配置" >&2; exit 1; }
+unit=""; restart_ok=0
+for u in ssh sshd; do systemctl cat "$u" >/dev/null 2>&1 && { unit="$u"; break; }; done
+if [ -n "$unit" ]; then systemctl restart "$unit" 2>/dev/null && systemctl is-active --quiet "$unit" && restart_ok=1
+else service ssh restart >/dev/null 2>&1 && restart_ok=1; fi
+if [ "$restart_ok" != 1 ]; then
+  rollback
+  [ -n "$unit" ] && systemctl restart "$unit" >/dev/null 2>&1 || true
+  echo "SSH 重启失败，已回滚配置并尝试恢复原服务（密码已改）" >&2; exit 1
+fi
+rm -f "$BAK"
 echo "管理员密码已设置，SSH 密码登录已开启。"

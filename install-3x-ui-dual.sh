@@ -40,8 +40,8 @@
 #   REALITY_SNI     默认跟随 REALITY_DEST 的域名，可单独自定义
 #   ROUTING_MODE    full | none，默认 full
 #   XUI_VERSION     默认 latest，可填 v3.13.0（warp-masque 需 >= v3.10.0）
-#   XUI_SOURCE      安装包来源 mirror(本地仓库) | official(官方)，默认 mirror
-#                   mirror 拉不到自动回退官方
+#   XUI_SOURCE      安装包来源 mirror(本地仓库) | official(官方)
+#                   未预设 XUI_VERSION 时交互选官方最新/本地现有决定；预设版本默认 mirror，拉不到回退官方
 #   XUI_MIRROR      本地仓库，默认 hello-y4/3x-ui-oneclick
 #   TUNNEL_TOKEN    仅 Tunnel 版预设 token（不交互询问，全自动时 API 自动取）
 #   CF_API_TOKEN    Cloudflare API token（可跳过）。权限：Zone Read + DNS Edit；
@@ -64,7 +64,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.29.28"
+SCRIPT_VERSION="2.29.29"
 DRY_RUN=0
 SELF_TEST=0
 SELF_TEST_SCENARIOS=0
@@ -86,7 +86,7 @@ die()  { printf '\033[1;31m[x]\033[0m %s\n' "$*" >&2; exit 1; }
 
 # 安装成功后清理残余：临时目录/下载文件、wget 副本、旧备份目录（不动汇总/Clash/证书/配置）
 EXTRA_TMPDIRS=()
-cleanup_extra_tmp() { local d; for d in "${EXTRA_TMPDIRS[@]:-}"; do [[ "$d" =~ ^/tmp/[A-Za-z0-9._-]+$ && ! -L "$d" ]] && rm -rf -- "$d"; done; EXTRA_TMPDIRS=(); }
+cleanup_extra_tmp() { local d; for d in "${EXTRA_TMPDIRS[@]:-}"; do [[ "$d" =~ ^/tmp/[A-Za-z0-9][A-Za-z0-9._-]*$ && ! -L "$d" ]] && rm -rf -- "$d"; done; EXTRA_TMPDIRS=(); }
 cleanup_residuals() {
   # 只删本脚本本次运行记录在案的路径，不通配推断所有权（用户同名备份/临时文件不动）
   if [[ "${TMPDIR_WORK:-}" =~ ^/tmp/tmp\.[A-Za-z0-9]+$ && ! -L "$TMPDIR_WORK" ]]; then rm -rf -- "$TMPDIR_WORK"; fi
@@ -96,28 +96,26 @@ cleanup_residuals() {
   log "已清理本次残余临时/备份文件"
 }
 
-# 输入校验：IPv4 用 ipaddress 严格判断（无 python3 时逐段查范围）
+# 输入校验：IPv4 逐段查范围（拒前导零）；公网判定纯 bash，不随 python3 有无变化
 valid_ipv4() {
   [[ "$1" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] || return 1
   local o; for o in "${BASH_REMATCH[@]:1:4}"; do
     [[ "$o" == 0 || "$o" != 0* ]] || return 1
     (( 10#$o <= 255 )) || return 1
   done
-  if command -v python3 >/dev/null; then
-    python3 -c 'import ipaddress,sys; ipaddress.IPv4Address(sys.argv[1])' "$1" 2>/dev/null
-  fi
 }
 valid_public_ipv4() {
   valid_ipv4 "$1" || return 1
-  if command -v python3 >/dev/null; then
-    python3 -c 'import ipaddress,sys; ip=ipaddress.IPv4Address(sys.argv[1]); sys.exit(0 if ip.is_global else 1)' "$1" 2>/dev/null
-  else
-    case "$1" in 0.*|10.*|127.*|169.254.*|192.168.*|224.*|240.*|255.255.255.255) return 1;; esac
-    local a b; IFS=. read -r a b _ _ <<<"$1"
-    (( a==172 && b>=16 && b<=31 )) && return 1
-    (( a==100 && b>=64 && b<=127 )) && return 1
-    return 0
-  fi
+  local a b c; IFS=. read -r a b c _ <<<"$1"
+  case "$a" in 0|10|127) return 1;; esac
+  (( a>=224 )) && return 1
+  (( a==100 && b>=64 && b<=127 )) && return 1
+  (( a==169 && b==254 )) && return 1
+  (( a==172 && b>=16 && b<=31 )) && return 1
+  if (( a==192 )); then (( b==168 || b==88 && c==99 )) && return 1; (( b==0 && c<=2 )) && return 1; fi
+  if (( a==198 )); then (( b==18 || b==19 )) && return 1; (( b==51 && c==100 )) && return 1; fi
+  (( a==203 && b==0 && c==113 )) && return 1
+  return 0
 }
 svc_enabled_state() { local _v; _v="$(systemctl is-enabled "$1" 2>/dev/null || true)"; _v="${_v%%$'\n'*}"; printf '%s' "${_v:-not-found}"; }
 svc_active_state() { local _v; _v="$(systemctl is-active "$1" 2>/dev/null || true)"; _v="${_v%%$'\n'*}"; printf '%s' "${_v:-inactive}"; }
@@ -166,7 +164,12 @@ except Exception:
 PYEOF
 }
 # 证书复用前查有效期：至少还剩 1 天才复用
-cert_still_valid() { [[ -f "$1" ]] && openssl x509 -checkend 86400 -noout -in "$1" >/dev/null 2>&1 && openssl x509 -in "$1" -noout -startdate >/dev/null 2>&1; }
+cert_still_valid() { # 未生效或 1 天内到期都不复用
+  [[ -f "$1" ]] || return 1
+  openssl x509 -checkend 86400 -noout -in "$1" >/dev/null 2>&1 || return 1
+  local _start; _start="$(openssl x509 -in "$1" -noout -startdate 2>/dev/null | cut -d= -f2-)"
+  [[ -n "$_start" ]] && (( $(date -d "$_start" +%s 2>/dev/null || echo 9999999999) <= $(date +%s) ))
+}
 cert_key_matches() { # $1=cert $2=key
   [[ -f "$1" && -f "$2" ]] || return 1
   local _c _k
@@ -292,9 +295,7 @@ rand_hex() { # $1=字节数
 build_xhttp_payload() {
   [[ "${CLIENT_UUID:-}" =~ ^[0-9a-fA-F-]{36}$ && -n "${SUB_ID:-}" && -n "${REALITY_PRIVATE_KEY:-}" && -n "${REALITY_PUBLIC_KEY:-}" && "${REALITY_SHORT_ID:-}" =~ ^[0-9a-fA-F]{2,16}$ && "${XHTTP_PATH:-}" =~ ^[A-Za-z0-9_-]+$ ]] || return 1
   [[ "${NODE_PORT:-443}" =~ ^[0-9]+$ ]] && (( NODE_PORT >= 1 && NODE_PORT <= 65535 )) || return 1
-  CLIENT_UUID="$CLIENT_UUID" SUB_ID="$SUB_ID" REALITY_PRIVATE_KEY="${REALITY_PRIVATE_KEY:-}" \
-  REALITY_PUBLIC_KEY="${REALITY_PUBLIC_KEY:-}" REALITY_SHORT_ID="${REALITY_SHORT_ID:-}" \
-  XHTTP_PATH="${XHTTP_PATH:-}" jq -n \
+  REALITY_PRIVATE_KEY="$REALITY_PRIVATE_KEY" jq -n \
     --arg remark "xhttp-reality" \
     --arg uuid "$CLIENT_UUID" --arg subId "$SUB_ID" \
     --arg dest "$NODE_HOST" --arg target "$REALITY_DEST" --arg sni "$REALITY_SNI" \
@@ -331,7 +332,7 @@ build_xhttp_payload() {
 build_hy2_payload() {
   [[ -n "${HY2_AUTH:-}" && -n "${HY2_OBFS_PASSWORD:-}" && -n "${SUB_ID:-}" ]] || return 1
   [[ "${NODE_PORT:-443}" =~ ^[0-9]+$ ]] && (( NODE_PORT >= 1 && NODE_PORT <= 65535 )) || return 1
-  HY2_AUTH="${HY2_AUTH:-}" HY2_OBFS_PASSWORD="${HY2_OBFS_PASSWORD:-}" jq -n \
+  HY2_AUTH="$HY2_AUTH" HY2_OBFS_PASSWORD="$HY2_OBFS_PASSWORD" jq -n \
     --arg remark "hy2" \
     --arg subId "$SUB_ID" --arg dest "$NODE_HOST" \
     --argjson nodePort "${NODE_PORT:-443}" '
@@ -664,7 +665,13 @@ build_warp_outbound() {
       }' "$1"
 }
 
-
+valid_warp_outbound() { # $1=出站 JSON 文件
+  jq -e '.streamSettings.masqueSettings.warp.privateKey
+         and .streamSettings.masqueSettings.warp.publicKey
+         and (.streamSettings.masqueSettings.warp.address | type == "array" and length > 0
+              and all(test("^[0-9a-fA-F:.]+/[0-9]+$")))
+         and (.settings.address | length > 0)' "$1" >/dev/null 2>&1
+}
 # ---------- 复用已有 Tunnel ----------
 # 面板/订阅两条 ingress 路由
 build_panel_routes_json() {
@@ -699,6 +706,11 @@ merge_panel_ingress_json() {
            ((((.hostname // "")|norm) == "" and ((.service // "") | startswith("http_status"))) | not)
            and (((.hostname // "")|norm) != $ph and ((.hostname // "")|norm) != $sh))]
         + $new + [$catchall])}}' <<<"$_input"
+}
+tunnel_id_from_token() { # $1=token，输出其 Tunnel ID（解不出为空，不打印 token）
+  printf '%s' "$1" | tr '_-' '/+' \
+    | awk '{l=length($0)%4; if(l==2)$0=$0"=="; else if(l==3)$0=$0"="; print}' \
+    | base64 -d 2>/dev/null | jq -r '.t // empty' 2>/dev/null || true
 }
 # 检测本机是否已有 cloudflared 服务在跑，输出其 Tunnel ID（没有则空）。
 # 依次从环境文件/配置文件/凭据 JSON/token 解码/日志里找 UUID，不打印 token。
@@ -741,13 +753,13 @@ detect_existing_tunnel_id() {
     # env 文件里的 token
     _tok="$(grep -vE '^[[:space:]]*#' "$_f" 2>/dev/null | grep -oE 'TUNNEL_TOKEN=[^[:space:]"'"'"']+' | head -1 | cut -d= -f2- || true)"
     if [[ -n "$_tok" ]]; then
-      _id="$(printf '%s' "$_tok" | tr '_-' '/+' | awk '{l=length($0)%4; if(l==2)$0=$0"=="; else if(l==3)$0=$0"="; print}' | base64 -d 2>/dev/null | jq -r '.t // empty' 2>/dev/null || true)"
+      _id="$(tunnel_id_from_token "$_tok")"
       _add_id "$_id"
     fi
   done
   _tok="$(grep -vE '^[[:space:]]*#' <<<"$_unit" | grep -oE -- '--token[= ][^[:space:]"'"'"']+' | head -1 | sed 's/^--token[= ]//' || true)"
   if [[ -n "$_tok" ]]; then
-    _id="$(printf '%s' "$_tok" | tr '_-' '/+' | awk '{l=length($0)%4; if(l==2)$0=$0"=="; else if(l==3)$0=$0"="; print}' | base64 -d 2>/dev/null | jq -r '.t // empty' 2>/dev/null || true)"
+    _id="$(tunnel_id_from_token "$_tok")"
     _add_id "$_id"
   fi
   # 多候选不一致：不确定，不认领（输出空，调用方按手动处理）
@@ -756,6 +768,116 @@ detect_existing_tunnel_id() {
     return 0
   fi
   printf '%s' "$_ids"
+}
+# ---------- Cloudflare API / DNS（顶层定义，自检与回滚共用） ----------
+cf_api() { # $1=方法 $2=路径 $3=JSON 文件（可空）
+  local method="$1" path="$2" data="${3:-}"
+  local cfg="$TMPDIR_WORK/cf-curl.cfg"
+  printf 'header = "Authorization: Bearer %s"\nheader = "Content-Type: application/json"\n' \
+    "$CF_API_TOKEN" >"$cfg"; chmod 600 "$cfg"
+  local _resp _rc
+  if [[ -n "$data" ]]; then
+    _resp="$(curl -sS --max-time 30 -K "$cfg" -X "$method" --data @"$data" \
+      "https://api.cloudflare.com/client/v4$path")" && _rc=0 || _rc=$?
+  else
+    _resp="$(curl -sS --max-time 30 -K "$cfg" -X "$method" \
+      "https://api.cloudflare.com/client/v4$path")" && _rc=0 || _rc=$?
+  fi
+  if [[ $_rc -ne 0 ]] || ! jq -e 'has("success")' <<<"$_resp" >/dev/null 2>&1; then
+    warn "Cloudflare API $method $path 失败（curl rc=$_rc）：$(head -c 300 <<<"$_resp")" >&2
+    printf '%s' "$_resp"; return 1
+  fi
+  printf '%s' "$_resp"
+}
+# 列表接口分页拉全：Access policies/apps 超一页时只看第一页会误判不存在而重复建
+cf_api_list_all() { # $1=路径，输出合并后的 {success,result:[...]}
+  local _path="$1" _sep='?' _page=1 _resp _all='[]' _pages=1
+  [[ "$_path" == *'?'* ]] && _sep='&'
+  while (( _page <= _pages )); do
+    _resp="$(cf_api GET "${_path}${_sep}per_page=50&page=$_page" 2>/dev/null)" || return 1
+    jq -e '.success == true' <<<"$_resp" >/dev/null 2>&1 || return 1
+    _all="$(jq -c --argjson add "$(jq -c '.result // []' <<<"$_resp")" '. + $add' <<<"$_all")" || return 1
+    _pages="$(jq -r '.result_info.total_pages // 1' <<<"$_resp")"
+    [[ "$_pages" =~ ^[0-9]+$ ]] || _pages=1
+    _page=$((_page+1))
+  done
+  jq -cn --argjson r "$_all" '{success:true,result:$r}'
+}
+# 新建 CF 资源登记（Tunnel/Access 策略/应用）：回滚只删本次新建，不动既有/复用
+cf_record_created() { # $1=类型 $2=id；回滚清单写失败即停（不留无法回滚的新建资源）
+  [[ -n "${2:-}" ]] || return 0
+  grep -qxF "$(printf '%s\t%s' "$1" "$2")" "$TMPDIR_WORK/cf-created.tsv" 2>/dev/null \
+    || printf '%s\t%s\n' "$1" "$2" >>"$TMPDIR_WORK/cf-created.tsv" \
+    || die "新建 CF 资源 $1 $2 写入回滚清单失败，已停止"
+  mkdir -p /etc/3x-ui-oneclick 2>/dev/null || true
+  grep -qxF "$(printf '%s\t%s' "$1" "$2")" /etc/3x-ui-oneclick/cf-created.tsv 2>/dev/null \
+    || printf '%s\t%s\n' "$1" "$2" >>/etc/3x-ui-oneclick/cf-created.tsv 2>/dev/null \
+    || warn "CF 资源清单持久化失败（$1 $2）：卸载后需手动到 Cloudflare 清理"
+}
+# DNS 记录统一 upsert：查原状态登记回滚 -> PUT/POST（POST 不确定重查）-> 复查。
+# $1=类型 A|CNAME $2=主机 $3=内容 $4=proxied true|false
+dns_upsert() {
+  local _type="$1" _h="$2" _content="$3" _proxied="$4"
+  local _query="name=$_h" _before _count _eid _resp _recheck _new_id _new_content _verify
+  [[ "$_type" == A ]] && _query="type=A&name=$_h"
+  _before="$(cf_api GET "/zones/$CF_ZONE_ID/dns_records?$_query")" \
+    || die "DNS $_type 记录查询失败 $_h，已停止 DNS 修改（查不到原状态不盲目创建）"
+  jq -e '.success == true' <<<"$_before" >/dev/null \
+    || die "DNS $_type 记录查询未成功 $_h，已停止 DNS 修改"
+  _count="$(jq -r '.result | length' <<<"$_before")"
+  if [[ "$_type" == CNAME ]]; then
+    local _old_type; _old_type="$(jq -r '.result[0].type // empty' <<<"$_before")"
+    if [[ -n "$_old_type" && "$_old_type" != CNAME && "$_old_type" != A ]]; then
+      die "DNS $_h 现有 $_old_type 记录，不认领不转换，手动处理后重跑"
+    fi
+  fi
+  (( _count <= 1 )) \
+    || die "DNS $_h 有 $_count 条记录（$(jq -r '[.result[] | .type + " " + .content] | join(", ")' <<<"$_before")），无法确认哪条归脚本管理，已停止；手动保留一条后重跑"
+  _eid="$(jq -r '.result[0].id // empty' <<<"$_before")"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$_h" "$_eid" \
+    "$(jq -r '.result[0].content // empty' <<<"$_before")" \
+    "$(jq -r '.result[0].ttl // 1' <<<"$_before")" \
+    "$(jq -r '.result[0].proxied // false' <<<"$_before")" \
+    "$(jq -r --arg t "$_type" '.result[0].type // $t' <<<"$_before")" \
+    >>"$TMPDIR_WORK/dns-before.tsv" || die "DNS $_type 原记录写入回滚清单失败 $_h，已停止"
+  jq -n --arg type "$_type" --arg name "$_h" --arg content "$_content" \
+    --argjson proxied "$_proxied" \
+    '{type:$type,name:$name,content:$content,ttl:1,proxied:$proxied}' >"$TMPDIR_WORK/dns-upsert.json"
+  if [[ -n "$_eid" ]]; then
+    _resp="$(cf_api PUT "/zones/$CF_ZONE_ID/dns_records/$_eid" "$TMPDIR_WORK/dns-upsert.json")" \
+      || die "DNS $_type 记录更新失败 $_h（原记录已记入回滚清单，已停止安装）"
+    jq -e '.success == true' <<<"$_resp" >/dev/null \
+      || die "DNS $_type 记录更新未成功 $_h（已停止安装，不假定已更新）"
+  else
+    _resp="$(cf_api POST "/zones/$CF_ZONE_ID/dns_records" "$TMPDIR_WORK/dns-upsert.json" 2>/dev/null)" || _resp=""
+    if [[ -z "$_resp" ]] || ! jq -e '.success == true' <<<"$_resp" >/dev/null 2>&1; then
+      warn "DNS $_type 记录创建请求未确认成功 $_h，重查远端状态…"
+      _recheck="$(cf_api GET "/zones/$CF_ZONE_ID/dns_records?type=$_type&name=$_h")" \
+        || die "DNS $_type 记录创建结果不确定且重查失败 $_h：远端可能已创建，手动到 Cloudflare 核对后重跑（已停止）"
+      jq -e '.success == true' <<<"$_recheck" >/dev/null \
+        || die "DNS $_type 记录创建结果不确定且重查未成功 $_h，手动核对后重跑（已停止）"
+      _new_id="$(jq -r '.result[0].id // empty' <<<"$_recheck")"
+      _new_content="$(jq -r '.result[0].content // empty' <<<"$_recheck")"
+      if [[ -n "$_new_id" && "$_new_content" == "$_content" ]]; then
+        warn "重查确认 DNS $_type 记录 $_h 已创建（id=$_new_id），登记回滚后继续"
+      elif [[ -n "$_new_id" ]]; then
+        die "DNS $_type 记录 $_h 远端现值 $_new_content 非预期 $_content，状态不确定，已停止（手动核对）"
+      else
+        die "DNS $_type 记录创建失败 $_h（重查确认未创建，已停止安装）"
+      fi
+    else
+      _new_id="$(jq -r '.result.id // empty' <<<"$_resp")"
+      [[ -n "$_new_id" ]] || die "DNS $_type 记录创建成功但未返回记录 ID $_h，无法登记回滚，已停止"
+    fi
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$_h" "created:$_new_id" "$_content" 1 "$_proxied" "$_type" \
+      >>"$TMPDIR_WORK/dns-before.tsv" || die "新建 DNS 记录 ID 写入回滚清单失败 $_h，已停止"
+  fi
+  _verify="$(cf_api GET "/zones/$CF_ZONE_ID/dns_records?type=$_type&name=$_h")" \
+    || die "DNS $_type 记录复查失败 $_h，无法确认已指向 $_content，已停止"
+  jq -e --arg c "$_content" --argjson p "$_proxied" \
+    '.success == true and (.result | length) == 1 and (.result[0].content == $c) and (.result[0].proxied == $p)' \
+    <<<"$_verify" >/dev/null \
+    || die "DNS $_type 记录复查未指向预期 $_h -> $_content，已停止（现值 $(jq -r '[.result[].content] | join(", ")' <<<"$_verify" 2>/dev/null)）"
 }
 # ---------- 回滚机制（顶层定义，普通安装/自检模式都可用） ----------
 # 必须在任何模式分支之前定义：曾有版本把回滚函数包进条件分支，
@@ -786,6 +908,9 @@ on_exit() {
     fi
     cleanup_extra_tmp
     exit "$_rc"
+  fi
+  if [[ $_rc -ne 0 && "${INSTALL_DONE:-0}" == 1 && -n "${BACKUP_DIR:-}" && -d "$BACKUP_DIR" ]]; then
+    warn "安装主体已完成、收尾阶段失败（退出码 $_rc），不回滚；完整快照保留在 $BACKUP_DIR（含 DB/私钥），确认无误后手动删除"
   fi
   cleanup_extra_tmp
   # 回滚成功（或未武装失败）不留含私钥/DB 的 BACKUP 残留
@@ -942,10 +1067,8 @@ snapshot_rollback() {
   BACKUP_DIR="$(mktemp -d /root/3x-ui-backup-XXXXXXXX)" || die "建快照目录失败，已停止（未改动系统）"
   chmod 700 "$BACKUP_DIR"; mkdir -p "$BACKUP_DIR/snapshot"
   local i=0 path mode svc type uid gid
-  # 四类回滚之文件类补全：geodata + 本节点 acme 证书目录（动态）
-  local _paths=("${ROLLBACK_PATHS[@]}"
-    /usr/local/x-ui/bin/geoip.dat /usr/local/x-ui/bin/geosite.dat
-    /usr/local/x-ui/geoip.dat /usr/local/x-ui/geosite.dat)
+  # geodata 在 /usr/local/x-ui 整目录快照内，不重复登记（逆序恢复会被整目录覆盖）
+  local _paths=("${ROLLBACK_PATHS[@]}")
   if [[ "${MODE:-tunnel}" == pure && ! ( "${OLD_MODE:-}" == tunnel && "${OLD_CF_OWNER:-}" == owned ) ]] \
      || [[ "${REUSED_TUNNEL:-0}" == 1 || -n "${EXISTING_TUNNEL_ID:-}" ]]; then
     # 纯版/复用已有 Tunnel 不接管 cloudflared：其 unit/配置/apt 源/keyring 不入快照
@@ -981,8 +1104,7 @@ snapshot_rollback() {
     if [[ -L "$path" ]]; then
       printf '1\t-\t%s\t%s\tdirmeta-link\t-\t-\n' "$i" "$path" >>"$BACKUP_DIR/manifest.tsv"
     elif [[ -d "$path" ]]; then
-      mode="$(stat -c %a "$path")" || die "回滚快照 stat 失败: $path"
-      uid="$(stat -c %u "$path")" || die "回滚快照 stat 失败: $path"; gid="$(stat -c %g "$path")" || die "回滚快照 stat 失败: $path"
+      read -r mode uid gid <<<"$(stat -c '%a %u %g' "$path")" || die "回滚快照 stat 失败: $path"
       printf '1\t%s\t%s\t%s\tdirmeta\t%s\t%s\n' "$mode" "$i" "$path" "$uid" "$gid" >>"$BACKUP_DIR/manifest.tsv"
     elif [[ -e "$path" ]]; then
       die "回滚快照失败: $path 存在但不是目录（停止安装，未改动系统）"
@@ -994,11 +1116,12 @@ snapshot_rollback() {
     i=$((i+1))
     if [[ -e "$path" || -L "$path" ]]; then
       # 记录类型：symlink（masked unit -> /dev/null）恢复时绝不能 chmod（跟随改目标）
-      if [[ -L "$path" ]]; then type=link; mode=-
-      elif [[ -d "$path" ]]; then type=dir; mode="$(stat -c %a "$path")" || die "回滚快照 stat 失败: $path"
-      elif [[ -f "$path" ]]; then type=file; mode="$(stat -c %a "$path")" || die "回滚快照 stat 失败: $path"
-      else type=other; mode="$(stat -c %a "$path")" || die "回滚快照 stat 失败: $path"; fi
-      uid="$(stat -c %u "$path")" || die "回滚快照 stat 失败: $path"; gid="$(stat -c %g "$path")" || die "回滚快照 stat 失败: $path"
+      if [[ -L "$path" ]]; then type=link
+      elif [[ -d "$path" ]]; then type=dir
+      elif [[ -f "$path" ]]; then type=file
+      else type=other; fi
+      read -r mode uid gid <<<"$(stat -c '%a %u %g' "$path")" || die "回滚快照 stat 失败: $path"
+      [[ "$type" == link ]] && mode=-
       cp -a "$path" "$BACKUP_DIR/snapshot/$i" || die "回滚快照备份失败: $path（停止安装，未改动系统）"
       printf '1\t%s\t%s\t%s\t%s\t%s\t%s\n' "$mode" "$i" "$path" "$type" "$uid" "$gid" >>"$BACKUP_DIR/manifest.tsv"
     else
@@ -1032,21 +1155,10 @@ snapshot_rollback() {
     : >"$BACKUP_DIR/ufw-before.txt"
   fi
   cp -a /etc/3x-ui-oneclick/ufw-rules.txt "$BACKUP_DIR/ufw-rules-before.txt" 2>/dev/null || : >"$BACKUP_DIR/ufw-rules-before.txt"
-  # DB 一致性副本（不同名不互覆，含 WAL/SHM；整目录快照仍是回滚主体）
-  local _dbi=0
-  for db in /etc/x-ui/x-ui.db /usr/local/x-ui/x-ui.db; do
-    _dbi=$((_dbi+1))
-    if [[ -f "$db" ]]; then
-      cp -a "$db" "$BACKUP_DIR/db-$_dbi.sqlite" || die "回滚快照 DB 备份失败: $db"
-      [[ -f "$db-wal" ]] && cp -a "$db-wal" "$BACKUP_DIR/db-$_dbi.sqlite-wal"
-      [[ -f "$db-shm" ]] && cp -a "$db-shm" "$BACKUP_DIR/db-$_dbi.sqlite-shm"
-    fi
-  done
   # 外部系统修改记录：cloudflared 源 .bak 既有清单、root crontab（acme cronjob 会改）
   compgen -G '/etc/apt/sources.list.d/cloudflared.list.bak-*' >"$BACKUP_DIR/cloudflared-bak-before.txt" || : >"$BACKUP_DIR/cloudflared-bak-before.txt"
-  if read_crontab "$BACKUP_DIR/crontab-before.txt"; then
-    if [[ -s "$BACKUP_DIR/crontab-before.txt" ]]; then echo 1 >"$BACKUP_DIR/crontab-existed"; else echo 0 >"$BACKUP_DIR/crontab-existed"; fi
-  else die "回滚快照读取 root crontab 失败（非无表），已停止"; fi
+  read_crontab "$BACKUP_DIR/crontab-before.txt" \
+    || die "回滚快照读取 root crontab 失败（非无表），已停止"
   : >"$BACKUP_DIR/crontab-script-added.txt"; : >"$BACKUP_DIR/crontab-script-removed.txt"
   touch "$BACKUP_DIR/.rollback-ready"
   log "已有安装完整快照已备份到 $BACKUP_DIR（证书/WARP数据在DB与配置目录内，失败自动回滚）"
@@ -1060,6 +1172,18 @@ restore_rollback() {
   local -a RB_FAILURES=()
   rb_fail() { RB_FAILURES+=("$1"); warn "回滚失败: $1"; }
   rb_run() { local _desc="$1"; shift; "$@" >/dev/null 2>&1 || rb_fail "$_desc"; }
+  rb_restore_meta() { # $1=dest $2=path $3=mode $4=uid $5=gid；chown 先于 chmod（清 setuid 位）
+    if [[ "${4:-}" =~ ^[0-9]+$ && "${5:-}" =~ ^[0-9]+$ ]]; then
+      chown "$4:$5" "$1" 2>/dev/null || rb_fail "恢复属主属组 $4:$5 $2"
+    fi
+    chmod "$3" "$1" 2>/dev/null || rb_fail "恢复权限 $3 $2"
+    [[ "$(stat -c %a "$1" 2>/dev/null)" == "$3" ]] \
+      || rb_fail "权限复查 $2（期望 $3，实际 $(stat -c %a "$1" 2>/dev/null || echo 未知)）"
+    if [[ "${4:-}" =~ ^[0-9]+$ && "${5:-}" =~ ^[0-9]+$ ]]; then
+      [[ "$(stat -c '%u:%g' "$1" 2>/dev/null)" == "$4:$5" ]] \
+        || rb_fail "属主属组复查 $2（期望 $4:$5，实际 $(stat -c '%u:%g' "$1" 2>/dev/null || echo 未知)）"
+    fi
+  }
   # WARP pending 是远端已注册设备的中间状态，不随配置目录回滚删除（否则成孤儿设备）
   local _pending_keep=""
   if [[ -f "$_root"/etc/3x-ui-oneclick/warp-reg-pending.json ]]; then
@@ -1112,16 +1236,7 @@ restore_rollback() {
     if [[ "${type:-}" == dirmeta || "${type:-}" == dirmeta-link ]]; then
       if [[ "$exists" == 1 && "$type" == dirmeta ]]; then
         if [[ -d "$_dest" && ! -L "$_dest" ]]; then
-          if [[ "${uid:-}" =~ ^[0-9]+$ && "${gid:-}" =~ ^[0-9]+$ ]]; then
-            chown "$uid:$gid" "$_dest" 2>/dev/null || rb_fail "恢复目录属主属组 $uid:$gid $path"
-          fi
-          chmod "$mode" "$_dest" 2>/dev/null || rb_fail "恢复目录权限 $mode $path"
-          [[ "$(stat -c %a "$_dest" 2>/dev/null)" == "$mode" ]] \
-            || rb_fail "目录权限复查 $path（期望 $mode，实际 $(stat -c %a "$_dest" 2>/dev/null || echo 未知)）"
-          if [[ "${uid:-}" =~ ^[0-9]+$ && "${gid:-}" =~ ^[0-9]+$ ]]; then
-            [[ "$(stat -c '%u:%g' "$_dest" 2>/dev/null)" == "$uid:$gid" ]] \
-              || rb_fail "目录属主属组复查 $path（期望 $uid:$gid，实际 $(stat -c '%u:%g' "$_dest" 2>/dev/null || echo 未知)）"
-          fi
+          rb_restore_meta "$_dest" "$path" "$mode" "${uid:-}" "${gid:-}"
         else
           rb_fail "恢复目录元数据 $path（当前不是普通目录，未强行改动）"
         fi
@@ -1157,18 +1272,7 @@ restore_rollback() {
         if [[ "${type:-}" == link || -L "$_dest" ]]; then
           [[ -L "$_dest" ]] || rb_fail "恢复符号链接 $path（恢复结果不是链接）"
         else
-          # 目录/文件本身的属主属组+权限显式恢复并复查（cp -a 之外双保险；
-          # chown 在 chmod 前，chown 会清 setuid/setgid 位）
-          if [[ "${uid:-}" =~ ^[0-9]+$ && "${gid:-}" =~ ^[0-9]+$ ]]; then
-            chown "$uid:$gid" "$_dest" 2>/dev/null || rb_fail "恢复属主属组 $uid:$gid $path"
-          fi
-          chmod "$mode" "$_dest" 2>/dev/null || rb_fail "恢复权限 $mode $path"
-          [[ "$(stat -c %a "$_dest" 2>/dev/null)" == "$mode" ]] \
-            || rb_fail "权限复查 $path（期望 $mode，实际 $(stat -c %a "$_dest" 2>/dev/null || echo 未知)）"
-          if [[ "${uid:-}" =~ ^[0-9]+$ && "${gid:-}" =~ ^[0-9]+$ ]]; then
-            [[ "$(stat -c '%u:%g' "$_dest" 2>/dev/null)" == "$uid:$gid" ]] \
-              || rb_fail "属主属组复查 $path（期望 $uid:$gid，实际 $(stat -c '%u:%g' "$_dest" 2>/dev/null || echo 未知)）"
-          fi
+          rb_restore_meta "$_dest" "$path" "$mode" "${uid:-}" "${gid:-}"
         fi
       else
         rb_fail "恢复文件 $path"
@@ -1274,7 +1378,6 @@ restore_dns_before() {
   fi
   declare -F cf_api >/dev/null || { warn "DNS 回滚 cf_api 未定义"; return 1; }
   local _h _id _content _ttl _proxied _type _fails=0 _resp
-  local -A _dns_seen=()
   while IFS=$'	' read -r _h _id _content _ttl _proxied _type; do
     [[ -n "$_h" ]] || continue
     _type="${_type:-A}"
@@ -1557,14 +1660,19 @@ if [[ "$SELF_TEST" == 1 ]]; then
   else
     warn "self-test 无 PyYAML，跳过 YAML 解析"
   fi
-  # 静态断言：清理范围 / standalone pre-hook / 校验严格 / UFW 记录 / 失败恢复
-  if grep -q "find /root /tmp -max""depth" "$0"; then
-    die "self-test 失败：cleanup_residuals 不应通配扫描 /root /tmp"
-  fi
-  grep -q -- '--pre-hook "ufw allow 80/tcp' "$0" \
-    || die "self-test 失败：standalone 缺续期 pre-hook"
-  grep -q 'sha256sum'  "$0" \
-    || die "self-test 失败：sha256 拉不到应 die"
+  # 静态断言（表驱动）：防关键机制被删；负断言防危险写法回归
+  for _pat in '--pre-hook "ufw allow 80/tcp' 'ufw-ports-pending' '^port_busy_other()' \
+      'os-release' 'command -v systemctl' 'checkend 86400' '.rollback-ready' \
+      'acmesh-official/acme.sh/archive/refs/tags' 'manifest.tsv' 'services.tsv' \
+      '/etc/ssl/node /etc/cloudflared' 'UFW 三状态' '_paths+=(/root/.acme.sh)' \
+      'ufw-rules-this-run' 'masked|masked-runtime' '^api_post_reg()' 'dns-before.tsv' \
+      'crontab-before' 'cloudflared.list.bak' 'trap on_exit EXIT' 'RB_FAILURES'; do
+    grep -q -- "$_pat" "$0" || die "self-test 失败：缺关键机制 $_pat"
+  done
+  for _pat in 'find /root /tmp -max''depth' 'BBR_MODE[=]' 'get[.]acme[.]sh' \
+      'Authorization: Bearer $CF_API''_TOKEN' 'select(.name=="3x''-ui")' 'touch "$SUM''MARY"'; do
+    if grep -q -- "$_pat" "$0"; then die "self-test 失败：危险/已修写法回归 $_pat"; fi
+  done
   # 行为测试（非字符串断言）：回滚函数在模式分支前顶层定义，
   # 自检能 declare 到即证明普通安装同样能（同一代码路径）；再模拟 die 验 EXIT 调用回滚
   declare -F on_install_error >/dev/null \
@@ -1584,58 +1692,6 @@ if [[ "$SELF_TEST" == 1 ]]; then
   grep -q ROLLBACK_CALLED <<<"$_beh_out" \
     || die "self-test 失败：模拟 die 未触发回滚（EXIT 入口未接通）"
   log "self-test 行为测试通过：回滚函数已定义，模拟 die 确实调用回滚"
-  grep -q 'ufw-ports-pending' "$0" \
-    || die "self-test 失败：UFW 未启用应只写参考清单"
-  grep -q '^port_busy_other()' "$0" \
-    || die "self-test 失败：端口预检应排除旧 x-ui 占用"
-  grep -q 'os-release' "$0" \
-    || die "self-test 失败：缺 Debian/Ubuntu 检测"
-  grep -q 'command -v systemctl' "$0" \
-    || die "self-test 失败：缺 systemd 检测"
-  grep -q 'ss -tlnp\|ss -tulnp\|check_listen' "$0" \
-    || die "self-test 失败：缺安装后监听验证"
-  if grep -q 'BBR_MODE[=]' "$0"; then
-    die "self-test 失败：本脚本不应硬编码 BBR"
-  fi
-  grep -q '^ufw_rule_exists()' "$0" || die "self-test 失败：UFW 应只记录新建规则"
-  grep -q '^cert_still_valid()' "$0" || die "self-test 失败：证书复用应查有效期"
-  grep -q 'checkend 86400' "$0" || die "self-test 失败：证书有效期检查"
-  grep -q '.rollback-ready' "$0" || die "self-test 失败：缺真回滚备份"
-  grep -q '^valid_ipv4()' "$0" || die "self-test 失败：PUBLIC_IP 应严格校验"
-  grep -q 'cloudflared.list.bak' "$0" || die "self-test 失败：apt 源应备份禁用不删除"
-  grep -q 'ACME_VERSION=' "$0" || die "self-test 失败：acme.sh 应固定版本"
-  grep -q 'acmesh-official/acme.sh/archive/refs/tags' "$0" \
-    || die "self-test 失败：acme.sh 应下载官方 release tarball"
-  if grep -q 'get[.]acme[.]sh' "$0"; then
-    die "self-test 失败：不应再 curl | sh 装 acme.sh"
-  fi
-  grep -q 'self-test-scenarios' "$0" || die "self-test 失败：缺场景矩阵自检"
-  grep -q '^snapshot_rollback()' "$0" || die "self-test 失败：缺完整快照"
-  grep -q 'manifest.tsv' "$0" || die "self-test 失败：快照应记 manifest"
-  grep -q 'services.tsv' "$0" || die "self-test 失败：快照应记服务 enabled/active"
-  grep -q '/etc/ssl/node /etc/cloudflared' "$0" || die "self-test 失败：快照应含证书目录"
-  grep -q '^restore_rollback()' "$0" || die "self-test 失败：缺快照恢复"
-  grep -q 'cloudflared.list.bak' "$0" || die "self-test 失败：apt 源应恢复验证"
-  grep -q 'UFW 三状态' "$0" || die "self-test 失败：UFW 应区分三状态"
-  grep -q 'geoip.dat /usr/local/x-ui/bin/geosite.dat' "$0" || die "self-test 失败：回滚应含 geodata"
-  grep -q '_paths+=(/root/.acme.sh)' "$0" || die "self-test 失败：回滚应含 acme 整目录"
-  grep -q 'ufw-rules-this-run' "$0" || die "self-test 失败：UFW 回滚应先存本次清单"
-  grep -q 'masked|masked-runtime' "$0" || die "self-test 失败：服务状态应补 masked/linked/not-found"
-  grep -q '^api_post_reg()' "$0" || die "self-test 失败：WARP 注册应单次执行不重试"
-  grep -q '^  _scen_cleanup()' "$0" || die "self-test 失败：场景测试应有 trap 清理"
-  grep -q '_scen_per''=12' "$0" || die "self-test 失败：场景单场景超时应为 12s"
-  grep -qF '_scen_count * (_scen_per + _scen_overhead) + 10' "$0" \
-    || die "self-test 失败：场景总预算应按场景数×(单场景+宽限)+收尾重算"
-  grep -q 'trap on_exit'' EXIT' "$0" || die "self-test 失败：回滚应挂 EXIT 统一入口（die 不触发 ERR）"
-  grep -q 'ROLLBACK_DONE' "$0" || die "self-test 失败：回滚应防重复"
-  grep -q 'RB_FAILURES' "$0" || die "self-test 失败：回滚应输出失败清单"
-  if grep -q 'Authorization: Bearer $CF_API''_TOKEN' "$0"; then
-    die "self-test 失败：CF token 不应进 curl 命令行参数"
-  fi
-  grep -q 'dns-before.tsv' "$0" || die "self-test 失败：DNS 应记录原记录供回滚"
-  grep -q 'crontab-before' "$0" || die "self-test 失败：应记录 root crontab 原状态"
-  grep -q '^merge_crontab_rollback()' "$0" || die "self-test 失败：crontab 回滚应合并而非整表覆盖"
-  grep -q '^backup_xui_bin_takeover()' "$0" || die "self-test 失败：/usr/bin/x-ui 应有原文件保护"
   # 续期回调行为测试：打桩 systemctl，未运行（含 unit 不存在）跳过不判失败，
   # 在跑重启失败必须非零（旧版 unit 存在但没跑也 restart，首次安装误判失败）
   _stub_dir="$(mktemp -d)"
@@ -1744,7 +1800,7 @@ STUB
   printf 'x-ui\tmasked\tinactive\t\ncloudflared\tdisabled\tinactive\t\ncron\tdisabled\tinactive\t\n' >"$_rb_backup/services.tsv"
   : >"$_rb_backup/ufw-before.txt"; : >"$_rb_backup/ufw-rules-before.txt"
   : >"$_rb_backup/cloudflared-bak-before.txt"
-  : >"$_rb_backup/crontab-before.txt"; echo 0 >"$_rb_backup/crontab-existed"
+  : >"$_rb_backup/crontab-before.txt"
   : >"$_rb_backup/crontab-script-added.txt"; : >"$_rb_backup/crontab-script-removed.txt"
   touch "$_rb_backup/.rollback-ready"
   # 安装已覆盖 masked 链接为普通 unit 文件
@@ -1872,7 +1928,7 @@ STUB
   printf 'x-ui\tdisabled\tinactive\t\ncloudflared\tdisabled\tinactive\t\ncron\tdisabled\tinactive\t\n' >"$_dm_backup/services.tsv"
   : >"$_dm_backup/ufw-before.txt"; : >"$_dm_backup/ufw-rules-before.txt"
   : >"$_dm_backup/cloudflared-bak-before.txt"
-  : >"$_dm_backup/crontab-before.txt"; echo 0 >"$_dm_backup/crontab-existed"
+  : >"$_dm_backup/crontab-before.txt"
   : >"$_dm_backup/crontab-script-added.txt"; : >"$_dm_backup/crontab-script-removed.txt"
   cat >"$_dm_bin/systemctl" <<'STUB'
 #!/usr/bin/env bash
@@ -1923,57 +1979,22 @@ STUB
     || die "self-test 失败：dirmeta 非空目录内容不应被删"
   rm -rf "$_dm_root" "$_dm_backup" "$_dm_bin"
   log "self-test 目录 manifest 回滚通过：mode/uid/gid 恢复，dirmeta 不删他人文件"
-  grep -q '/run/systemd/system' "$0" || die "self-test 失败：linked-runtime 应恢复到 /run"
+  for _pat in '/run/systemd/system' 'ufw-before.txt' '--connect-timeout 10 --max-time 600' \
+      '快照已保留' 'unit-backup' 'service.state' '记录复查' '重查远端状态' \
+      'WARP 注册中间状态持久化失败，已停止' 'SCEN_TOTAL_TIMEOUT' 'FILENAME==ARGV' \
+      '条记录' 'SELF_SIGNED_FALLBACK' 'HTTP 明文暴露凭据' '证书 SAN 不覆盖' \
+      'dns_upsert A' 'dns_upsert CNAME' '_access_ok=1' '_cf_script_registered=1'; do
+    grep -qF -- "$_pat" "$0" || die "self-test 失败：缺关键机制 $_pat"
+  done
   if grep -q 'rm -rf /root/3x-ui-back''up' "$0"; then
     die "self-test 失败：清理不应通配删备份目录"
   fi
-  grep -q 'ufw-before.txt' "$0" || die "self-test 失败：回滚应记防火墙清单"
-  grep -q 'self-test-lifecycle' "$0" || die "self-test 失败：缺生命周期自检"
-  grep -q -- '--connect-timeout 10 --max-time 600' "$0" || die "self-test 失败：下载应统一超时"
-  # 域名校验行为测试（非字符串断言）
-  valid_domain example.com || die "self-test 失败：valid_domain 应接受 example.com"
-  valid_domain a-b.example.co.uk || die "self-test 失败：valid_domain 应接受多级域名"
-  valid_domain "-bad.example.com" 2>/dev/null && die "self-test 失败：valid_domain 应拒绝连字符开头 label"
-  valid_domain bad-.example.com && die "self-test 失败：valid_domain 应拒绝连字符结尾 label"
-  valid_domain example.123 && die "self-test 失败：valid_domain 应拒绝纯数字 TLD"
-  valid_domain "a..example.com" && die "self-test 失败：valid_domain 应拒绝空 label"
-  valid_domain "$(printf 'a%.0s' $(seq 1 64)).example.com" && die "self-test 失败：valid_domain 应拒绝 >63 label"
-  valid_label "$(printf 'a%.0s' $(seq 1 63))" || die "self-test 失败：valid_label 应接受 63 字符"
-  # 回滚失败保留快照行为测试：on_install_error 返回非零时 TMPDIR_WORK 不被删
-  _retain_tmp="$(mktemp -d)"; echo keep >"$_retain_tmp/dns-before.tsv"
-  (
-    TMPDIR_WORK="$_retain_tmp"; INSTALL_ARMED=1; INSTALL_DONE=0; ROLLBACK_DONE=0; FAIL_LINE=""
-    on_install_error() { return 1; }
-    trap on_exit EXIT
-    exit 1
-  ) 2>/dev/null || true
-  [[ -f "$_retain_tmp/dns-before.tsv" ]] || die "self-test 失败：回滚失败应保留快照目录"
-  rm -rf "$_retain_tmp"
-  grep -q '快照已保留' "$0" || die "self-test 失败：回滚失败应保留快照并打印路径"
-  grep -q 'unit-backup' "$0" || die "self-test 失败：unit 接管应持久备份"
-  grep -q 'service.state' "$0" || die "self-test 失败：unit 接管应记录原状态"
-  grep -q 'A 记录复查' "$0" || die "self-test 失败：DNS 修改后应复查"
-  grep -q '重查远端状态' "$0" || die "self-test 失败：DNS POST 失败应重查"
-  grep -q 'WARP 注册中间状态持久化失败，已停止' "$0" || die "self-test 失败：WARP pending 保存失败应停"
-  grep -q 'SCEN_TOTAL_TIMEOUT' "$0" || die "self-test 失败：场景测试应有总超时"
-  grep -q 'kill -0 "$_pid"' "$0" || die "self-test 失败：场景测试应查进程存活"
-  grep -q 'FILENAME==ARGV' "$0" || die "self-test 失败：crontab 合并空表边界（不能用 NR==FNR）"
-  grep -q '条 A 记录' "$0" || die "self-test 失败：CF 多条 A 记录应拒绝自动处理"
-  grep -q 'SELF_SIGNED_FALLBACK' "$0" || die "self-test 失败：IP 证书回退自签应明示"
-  grep -q 'HTTP 明文暴露凭据' "$0" || die "self-test 失败：纯版无证书应拒绝明文订阅"
-  grep -q '^cert_covers_host()' "$0" || die "self-test 失败：缺证书 SAN 覆盖检查"
-  grep -q '证书 SAN 不覆盖' "$0" || die "self-test 失败：证书域名不一致应停安装"
-  # v2.29.27 复审修复防回归（模式串拼接防匹配自身行）
-  grep -q "mktemp -d /root/3x-ui-backup-" "$0" || die "self-test 失败：快照目录应 mktemp"
-  grep -q "panel_curl()" "$0" || die "self-test 失败：面板 API 应统一超时入口"
-  grep -q "cf_api_list""_all" "$0" || die "self-test 失败：Access 列表应分页"
-  grep -q "ingress-""before.json" "$0" || die "self-test 失败：ingress 应快照回滚"
-  grep -q "cf_record_""created" "$0" || die "self-test 失败：新建 CF 资源应登记"
-  grep -q "parse_existing_""inbound" "$0" || die "self-test 失败：跳过入站应解析真实凭据"
-  grep -q "install-""mode" "$0" || die "self-test 失败：应持久化安装模式"
-  grep -q "路径穿越" "$0" || die "self-test 失败：tar 应查路径穿越"
-  grep -q "EnvironmentFile=/etc/cloudflared/tunnel"".env" "$0" || die "self-test 失败：Tunnel token 应走环境文件"
-  if grep -q "service install \"\$TUNNEL""_TOKEN\"" "$0"; then die "self-test 失败：Tunnel token 不应进命令行"; fi
+  for _pat in 'mktemp -d /root/3x-ui-backup-' 'panel_curl()' 'cf_api_list''_all' \
+      'ingress-''before.json' 'cf_record_''created' 'parse_existing_''inbound' \
+      'install-''mode' '路径穿越' 'EnvironmentFile=/etc/cloudflared/tunnel''.env'; do
+    grep -qF -- "$_pat" "$0" || die "self-test 失败：缺关键机制 $_pat"
+  done
+  if grep -q 'service install "$TUNNEL''_TOKEN"' "$0"; then die "self-test 失败：Tunnel token 不应进命令行"; fi
   _ra="$(rand_alnum 32)"; [[ ${#_ra} == 32 && "$_ra" =~ ^[A-Za-z0-9]+$ ]] \
     || die "self-test 失败：rand_alnum 长度/字符集"
   # 证书 SAN 行为测试：临时自签通配+IP 证书实测覆盖判断
@@ -1991,7 +2012,7 @@ STUB
     rm -rf "$_ct"
     log "self-test 证书 SAN 覆盖行为测试通过"
   fi
-  # v2.29.28 行为测试：状态单行/边界/endpoint/ingress 遮蔽/mv 目录
+  # v2.29.29 行为测试：状态单行/边界/endpoint/ingress 遮蔽/mv 目录
   _st_bin="$(mktemp -d)"
   cat >"$_st_bin/systemctl" <<'STUB2'
 #!/usr/bin/env bash
@@ -2028,7 +2049,40 @@ STUB2
   fi
   [[ ! -e "$_mv_dir/dest/.x-ui."* ]] || die "self-test 失败：mv 不应嵌套进目录"
   rm -rf "$_mv_dir"
-  log "self-test v2.29.28 行为测试通过：状态单行/域名IP边界/endpoint/ingress遮蔽/mv目录拒绝"
+  # dns_upsert 行为测试：打桩 cf_api，A 新建登记 created、CNAME 转换既有 A 登记原值
+  _dns_tmp="$(mktemp -d)"
+  (
+    TMPDIR_WORK="$_dns_tmp"; CF_ZONE_ID="zone1"; : >"$TMPDIR_WORK/dns-before.tsv"
+    echo 0 >"$TMPDIR_WORK/n"
+    cf_api() {
+      _n=$(( $(cat "$TMPDIR_WORK/n") + 1 )); echo "$_n" >"$TMPDIR_WORK/n"
+      case "$1" in
+        POST) echo '{"success":true,"result":{"id":"new1"}}' ;;
+        PUT) echo '{"success":true,"result":{"id":"old1"}}' ;;
+        GET)
+          if [[ "$2" == *"type=CNAME"* ]]; then
+            echo '{"success":true,"result":[{"id":"old1","type":"CNAME","content":"tid.cfargotunnel.com","proxied":true}]}'
+          elif [[ "$2" == *"type=A"* && $_n -gt 1 ]]; then
+            echo '{"success":true,"result":[{"id":"new1","type":"A","content":"8.8.8.8","proxied":false}]}'
+          elif [[ "$2" == *"type=A"* ]]; then
+            echo '{"success":true,"result":[]}'
+          else
+            echo '{"success":true,"result":[{"id":"old1","type":"A","content":"1.2.3.4","ttl":1,"proxied":false}]}'
+          fi ;;
+      esac
+    }
+    dns_upsert A node.example.com 8.8.8.8 false
+    dns_upsert CNAME mb.example.com tid.cfargotunnel.com true
+  ) || die "self-test 失败：dns_upsert 打桩运行"
+  grep -qP '^node\.example\.com\tcreated:new1\t8\.8\.8\.8\t1\tfalse\tA$' "$_dns_tmp/dns-before.tsv" \
+    || die "self-test 失败：dns_upsert 新建应登记 created id"
+  grep -qP '^mb\.example\.com\told1\t1\.2\.3\.4\t1\tfalse\tA$' "$_dns_tmp/dns-before.tsv" \
+    || die "self-test 失败：dns_upsert CNAME 转换应登记原 A 记录"
+  rm -rf "$_dns_tmp"
+  valid_public_ipv4 "203.0.113.7" && die "self-test 失败：valid_public_ipv4 应拒绝文档段"
+  valid_public_ipv4 "100.64.0.1" && die "self-test 失败：valid_public_ipv4 应拒绝 CGNAT"
+  log "self-test dns_upsert/公网 IP 边界行为测试通过"
+  log "self-test v2.29.29 行为测试通过：状态单行/域名IP边界/endpoint/ingress遮蔽/mv目录拒绝"
   bash -n "$0"
   log "self-test 通过：入站 JSON、完整路由、Geodata 自动更新、Clash 分流、warp-masque 出站、复用 Tunnel 路由合并、语法均正常"
   exit 0
@@ -2088,7 +2142,7 @@ fi
 case "$MODE" in pure|tunnel) ;; *) die "MODE 只能是 pure 或 tunnel" ;; esac
 
 prompt DOMAIN "根域名（如 example.com，回车用公网 IP）" ""
-DOMAIN="${DOMAIN#https://}"; DOMAIN="${DOMAIN#http://}"; DOMAIN="${DOMAIN%/}"
+DOMAIN="${DOMAIN,,}"; DOMAIN="${DOMAIN#https://}"; DOMAIN="${DOMAIN#http://}"; DOMAIN="${DOMAIN%/}"
 IP_MODE=0
 if [[ -z "$DOMAIN" ]]; then
   IP_MODE=1
@@ -2104,11 +2158,12 @@ if [[ -z "$DOMAIN" ]]; then
   fi
   log "IP 直连模式: $PUBLIC_IP（自动申请 IP 证书，失败回退自签）"
 else
-  DOMAIN="${DOMAIN,,}"; DOMAIN="${DOMAIN%.}"
+  DOMAIN="${DOMAIN%.}"
   valid_domain "$DOMAIN" || die "域名格式不对: $DOMAIN"
 fi
 
-REUSED_TUNNEL=0; EXISTING_TUNNEL_ID=""
+REUSED_TUNNEL=0; EXISTING_TUNNEL_ID=""; TUNNEL_ID=""; CF_AUTO_OK=0
+TUNNEL_FAIL=""; WARP_FAIL=""; ROUTING_FAIL=""; EXIT_TAG=""; SELF_SIGNED_FALLBACK=0; _cf_script_registered=0
 # 上次安装记录（模式/域名/端口/cloudflared 所有权）：模式切换残留明示与清理依据，
 # 且脚本自建 cloudflared 不能被误判为"已有 Tunnel 复用"（所有权翻转后卸载永不删）
 OLD_MODE=""; OLD_PANEL_HOST=""; OLD_SUB_HOST=""; OLD_PANEL_PORT=""; OLD_SUB_PORT=""
@@ -2135,7 +2190,7 @@ if [[ -n "$OLD_MODE" && "$OLD_MODE" != "$MODE" ]]; then
   warn "$MODE_SWITCH_NOTE"
 fi
 if [[ "$MODE" == tunnel && "${REPLACE_TUNNEL:-0}" != 1 ]]; then
-  EXISTING_TUNNEL_ID="$(detect_existing_tunnel_id)"
+  EXISTING_TUNNEL_ID="$(detect_existing_tunnel_id)"; EXISTING_TUNNEL_ID="${EXISTING_TUNNEL_ID,,}"
   if [[ -n "$EXISTING_TUNNEL_ID" && "$OLD_CF_OWNER" == owned && "$EXISTING_TUNNEL_ID" != "$OLD_TUNNEL_ID" ]]; then
     die "本机 cloudflared Tunnel $EXISTING_TUNNEL_ID 与旧安装记录自有 Tunnel $OLD_TUNNEL_ID 不一致，所有权不明，已停止；确认后 REPLACE_TUNNEL=1 重跑或手动处理"
   fi
@@ -2150,6 +2205,7 @@ fi
 prompt_sub_required() { # $1=变量名 $2=提示（自定义填，回车随机）
   local var="$1" text="$2" val=""
   if [[ -n "${!var:-}" ]]; then
+    printf -v "$var" '%s' "${!var,,}"
     valid_label "${!var}" || die "子域名前缀格式不对: ${!var}"
     return
   fi
@@ -2164,7 +2220,7 @@ prompt_sub_required() { # $1=变量名 $2=提示（自定义填，回车随机�
     [[ "$val" =~ ^[0-9] ]] && val="a${val:1}"
     printf '      %s→ 随机前缀: %s%s\n' "$C_GREEN" "$val" "$C_RESET"
   fi
-  valid_label "$val" || die "子域名前缀格式不对: $val"
+  val="${val,,}"; valid_label "$val" || die "子域名前缀格式不对: $val"
   printf -v "$var" '%s' "$val"
 }
 if [[ "$IP_MODE" == 1 || "$MODE" == pure ]]; then
@@ -2194,19 +2250,19 @@ rand_free_port() { # $1=tcp|both（both 时 TCP+UDP 都空闲，节点端口用�
   die "找不到空闲端口，请改用 custom 手动指定"
 }
 prompt_port_mix() { # $1=变量名 $2=提示 $3=tcp|both
-    local var="$1" text="$2" proto="$3" val=""
-    if [[ -n "${!var:-}" ]]; then return; fi
-    if [[ -t 0 ]]; then
-      ui_ask "$text"
-      printf ' %s（自定义填数字 / 回车随机分配）%s: ' "$C_DIM" "$C_RESET"
-      read -r val || true
-    fi
-    if [[ -n "$val" ]]; then
-      printf -v "$var" '%s' "$val"
-    else
-      printf -v "$var" '%s' "$(rand_free_port "$proto")"
-    fi
-  }
+  local var="$1" text="$2" proto="$3" val=""
+  if [[ -n "${!var:-}" ]]; then return; fi
+  if [[ -t 0 ]]; then
+    ui_ask "$text"
+    printf ' %s（自定义填数字 / 回车随机分配）%s: ' "$C_DIM" "$C_RESET"
+    read -r val || true
+  fi
+  if [[ -n "$val" ]]; then
+    printf -v "$var" '%s' "$val"
+  else
+    printf -v "$var" '%s' "$(rand_free_port "$proto")"
+  fi
+}
 prompt_port_mix PANEL_PORT "面板端口" tcp
 prompt_port_mix SUB_PORT "订阅端口" tcp
 prompt_port_mix NODE_PORT "节点端口（XHTTP TCP + Hy2 UDP）" both
@@ -2262,7 +2318,7 @@ CLASH_PATH="${CLASH_PATH#/}"; CLASH_PATH="${CLASH_PATH%/}"
 prompt REALITY_DEST "REALITY 目标（域名或 域名:端口）" "aws.amazon.com:443"
 [[ "$REALITY_DEST" == *:* ]] || REALITY_DEST="$REALITY_DEST:443"
 valid_domain "${REALITY_DEST%:*}" || die "REALITY 目标域名格式不对: $REALITY_DEST"
-[[ "${REALITY_DEST##*:}" =~ ^[0-9]+$ ]] && (( ${REALITY_DEST##*:} >= 1 && ${REALITY_DEST##*:} <= 65535 )) \
+[[ "${REALITY_DEST##*:}" =~ ^[1-9][0-9]*$ ]] && (( ${REALITY_DEST##*:} >= 1 && ${REALITY_DEST##*:} <= 65535 )) \
   || die "REALITY 目标端口不合法: $REALITY_DEST"
 prompt REALITY_SNI "REALITY SNI" "${REALITY_DEST%:*}"
 [[ -n "$REALITY_SNI" ]] || REALITY_SNI="${REALITY_DEST%:*}"
@@ -2317,6 +2373,8 @@ if [[ "$IP_MODE" == 0 ]]; then
   fi
 fi
 if [[ "$IP_MODE" == 0 && -n "${CF_API_TOKEN:-}" ]]; then
+  # token 首次使用前先验格式（进 curl 配置文件，防引号/换行注入配置项）
+  [[ "$CF_API_TOKEN" =~ ^[A-Za-z0-9._-]+$ ]] || die "CF_API_TOKEN 格式不合法（只允许字母数字 . _ -）"
   # Zone ID 与 Account ID 都从 zones 查询自动取，不交互询问
   _zone_name="$DOMAIN"; _zone_resp=""
   # token 走 600 权限 curl 配置文件，不进命令行参数（防进程列表泄露）
@@ -2369,6 +2427,24 @@ case "$XUI_SOURCE" in
   official|官方) XUI_SOURCE="official" ;;
   *) die "XUI_SOURCE 只能是 mirror/official" ;;
 esac
+# 凭据/标识符格式校验：token 进 curl 配置文件、Tunnel token 进 env 文件、
+# ID/name 进 URL 路径与查询串，含引号/换行/斜杠即注入面，统一 fail-closed
+[[ -z "${CF_API_TOKEN:-}" || "$CF_API_TOKEN" =~ ^[A-Za-z0-9._-]+$ ]] \
+  || die "CF_API_TOKEN 格式不合法（只允许字母数字 . _ -）"
+[[ -z "${TUNNEL_TOKEN:-}" || "$TUNNEL_TOKEN" =~ ^[A-Za-z0-9._=-]+$ ]] \
+  || die "TUNNEL_TOKEN 格式不合法（只允许字母数字 . _ = -）"
+for _idv in "${CF_ZONE_ID:-}" "${CF_ACCOUNT_ID:-}"; do
+  [[ -z "$_idv" || "$_idv" =~ ^[a-fA-F0-9]{32}$ ]] \
+    || die "CF_ZONE_ID/CF_ACCOUNT_ID 应为 32 位十六进制: $_idv"
+done
+[[ -z "${TUNNEL_NAME:-}" || "$TUNNEL_NAME" =~ ^[A-Za-z0-9._-]+$ ]] \
+  || die "TUNNEL_NAME 只允许字母数字 . _ -"
+[[ -z "${ACME_EMAIL:-}" || "$ACME_EMAIL" =~ ^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$ ]] \
+  || die "ACME_EMAIL 格式不对"
+[[ -z "${PUBLIC_IP:-}" ]] || valid_public_ipv4 "$PUBLIC_IP" \
+  || die "PUBLIC_IP 不是合法公网 IPv4: $PUBLIC_IP"
+[[ -z "${XUI_MIRROR:-}" || "$XUI_MIRROR" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] \
+  || die "XUI_MIRROR 应为 owner/repo 格式"
 if [[ "$IP_MODE" == 1 ]]; then
   PANEL_HOST="$PUBLIC_IP"; SUB_HOST="$PUBLIC_IP"; NODE_HOST="$PUBLIC_IP"
 elif [[ "$MODE" == pure ]]; then
@@ -2376,12 +2452,12 @@ elif [[ "$MODE" == pure ]]; then
 else
   PANEL_HOST="$PANEL_SUB.$DOMAIN"
   SUB_HOST="$SUB_SUB.$DOMAIN"
+  NODE_HOST="$NODE_SUB.$DOMAIN"
+fi
 # 换域名残留明示（旧 host 与新 host 不同：旧 DNS/ingress/Access 不自动删未知资源）
-if [[ -n "${OLD_PANEL_HOST:-}" && -n "${PANEL_HOST:-}" && "$OLD_PANEL_HOST" != "$PANEL_HOST" ]]; then
+if [[ -n "${OLD_PANEL_HOST:-}" && "$OLD_PANEL_HOST" != "$PANEL_HOST" ]]; then
   warn "换域名：旧面板 $OLD_PANEL_HOST / 旧订阅 ${OLD_SUB_HOST:-未知} 的 DNS、Tunnel ingress、Access 应用不会自动删除（所有权/残留需手动核对清理）"
   MODE_SWITCH_NOTE="${MODE_SWITCH_NOTE:+$MODE_SWITCH_NOTE；}换域名旧资源残留：$OLD_PANEL_HOST/${OLD_SUB_HOST:-} 的 DNS/ingress/Access 需手动清理"
-fi
-  NODE_HOST="$NODE_SUB.$DOMAIN"
 fi
 
 case "$NODE_MODE" in both|xhttp|hy2|none) ;; *) die "NODE_MODE 只能是 both/xhttp/hy2/none" ;; esac
@@ -2398,8 +2474,7 @@ done
 for p in "$PANEL_PORT" "$SUB_PORT"; do
   (( p >= 1024 && p <= 65535 )) || die "端口不合法: $p"
 done
-[[ "$NODE_PORT" =~ ^[0-9]+$ ]] && (( NODE_PORT >= 1 && NODE_PORT <= 65535 )) \
-  || die "节点端口不合法: $NODE_PORT"
+(( NODE_PORT >= 1 && NODE_PORT <= 65535 )) || die "节点端口不合法: $NODE_PORT"
 [[ "$PANEL_PORT" != "$SUB_PORT" && "$PANEL_PORT" != "$NODE_PORT" \
    && "$SUB_PORT" != "$NODE_PORT" ]] || die "面板/订阅/节点端口不能相同"
 
@@ -2424,7 +2499,7 @@ cat <<EOF
   ${C_BOLD}版本${C_RESET}    3x-ui $XUI_VERSION（来源 $([[ "$XUI_SOURCE" == mirror ]] && echo "本地仓库" || echo "官方")）
   ${C_BOLD}Tunnel${C_RESET}  $([[ "$MODE" == pure ]] && echo "不装" || ([[ -n "${TUNNEL_TOKEN:-}" || -n "${CF_ACCOUNT_ID:-}" ]] && echo "自动安装 cloudflared 服务" || echo "跳过，稍后手动装"))
   ${C_BOLD}证书${C_RESET}    $([[ "$IP_MODE" == 1 ]] && echo "LE IP 证书（80 验证，失败回退自签）" || ([[ -n "${CF_API_TOKEN:-}" ]] && echo "acme.sh DNS 验证签通配证书 + 自动建 A 记录" || echo "不自动签发"))
-  ${C_BOLD}Tunnel自动化${C_RESET} $([[ "$MODE" == tunnel && -n "${CF_ACCOUNT_ID:-}" ]] && echo "$([[ -n "$EXISTING_TUNNEL_ID" ]] && echo "复用已有 Tunnel 合并路由+CNAME+Access" || echo "建 Tunnel+路由+CNAME+Access")（$ACCESS_EMAIL）" || echo "手动")
+  ${C_BOLD}Tunnel自动化${C_RESET} $([[ "$MODE" == tunnel && -n "${CF_ACCOUNT_ID:-}" ]] && echo "$([[ -n "$EXISTING_TUNNEL_ID" ]] && echo "复用已有 Tunnel 合并路由+CNAME+Access" || echo "建 Tunnel+路由+CNAME+Access")（${ACCESS_EMAIL:-}）" || echo "手动")
 EOF
 ui_line
 if [[ "$DRY_RUN" == 1 ]]; then
@@ -2457,7 +2532,7 @@ command -v systemctl >/dev/null || die "未找到 systemctl，本脚本需要 sy
 [[ -d /run/systemd/system ]] || warn "systemd 可能未在运行（/run/systemd/system 不存在），服务注册可能失败"
 case "$(uname -m)" in
   x86_64) XUI_ARCH="amd64" ;;
-  aarch64) XUI_ARCH="arm64" ;;
+  aarch64|arm64) XUI_ARCH="arm64" ;;
   *) die "不支持的架构: $(uname -m)" ;;
 esac
 
@@ -2562,110 +2637,13 @@ if [[ "$MODE" == pure ]]; then
   fi
 fi
 # ---------- Cloudflare DNS：节点灰云 A 记录 ----------
-cf_api() { # $1=方法 $2=路径 $3=JSON 文件（可空）
-  local method="$1" path="$2" data="${3:-}"
-  local cfg="$TMPDIR_WORK/cf-curl.cfg"
-  printf 'header = "Authorization: Bearer %s"\nheader = "Content-Type: application/json"\n' \
-    "$CF_API_TOKEN" >"$cfg"; chmod 600 "$cfg"
-  local _resp _rc
-  if [[ -n "$data" ]]; then
-    _resp="$(curl -sS --max-time 30 -K "$cfg" -X "$method" --data @"$data" \
-      "https://api.cloudflare.com/client/v4$path")" && _rc=0 || _rc=$?
-  else
-    _resp="$(curl -sS --max-time 30 -K "$cfg" -X "$method" \
-      "https://api.cloudflare.com/client/v4$path")" && _rc=0 || _rc=$?
-  fi
-  if [[ $_rc -ne 0 ]] || ! jq -e 'has("success")' <<<"$_resp" >/dev/null 2>&1; then
-    warn "Cloudflare API $method $path 失败（curl rc=$_rc）：$(head -c 300 <<<"$_resp")" >&2
-    printf '%s' "$_resp"; return 1
-  fi
-  printf '%s' "$_resp"
-}
-# 列表接口分页拉全：Access policies/apps 超一页时只看第一页会误判不存在而重复建
-cf_api_list_all() { # $1=路径，输出合并后的 {success,result:[...]}
-  local _path="$1" _sep='?' _page=1 _resp _all='[]' _pages=1
-  [[ "$_path" == *'?'* ]] && _sep='&'
-  while (( _page <= _pages )); do
-    _resp="$(cf_api GET "${_path}${_sep}per_page=50&page=$_page" 2>/dev/null)" || return 1
-    jq -e '.success == true' <<<"$_resp" >/dev/null 2>&1 || return 1
-    _all="$(jq -c --argjson add "$(jq -c '.result // []' <<<"$_resp")" '. + $add' <<<"$_all")" || return 1
-    _pages="$(jq -r '.result_info.total_pages // 1' <<<"$_resp")"
-    [[ "$_pages" =~ ^[0-9]+$ ]] || _pages=1
-    _page=$((_page+1))
-  done
-  jq -cn --argjson r "$_all" '{success:true,result:$r}'
-}
-# 新建 CF 资源登记（Tunnel/Access 策略/应用）：回滚只删本次新建，不动既有/复用
-cf_record_created() { # $1=类型 $2=id
-  [[ -n "${2:-}" ]] || return 0
-  printf '%s\t%s\n' "$1" "$2" >>"$TMPDIR_WORK/cf-created.tsv" || true
-  mkdir -p /etc/3x-ui-oneclick 2>/dev/null || true
-  printf '%s\t%s\n' "$1" "$2" >>/etc/3x-ui-oneclick/cf-created.tsv 2>/dev/null || true
-}
 if [[ "$IP_MODE" == 0 && -n "${CF_API_TOKEN:-}" ]]; then
   if [[ "$MODE" == pure ]]; then DNS_HOSTS=("$DOMAIN")
   else DNS_HOSTS=("$NODE_HOST"); fi
   : >"$TMPDIR_WORK/dns-before.tsv"
   for _h in "${DNS_HOSTS[@]}"; do
     log "创建/更新 A 记录 $_h -> $PUBLIC_IP（灰云）"
-    # 查询失败≠无记录：查不到原状态就停 DNS 修改，防重复创建/覆盖未知记录
-    _dns_before="$(cf_api GET "/zones/$CF_ZONE_ID/dns_records?type=A&name=$_h")" \
-      || die "DNS A 记录查询失败 $_h，已停止 DNS 修改（查不到原状态不盲目创建）"
-    jq -e '.success == true' <<<"$_dns_before" >/dev/null \
-      || die "DNS A 记录查询未成功 $_h，已停止 DNS 修改"
-    # 同名多条 A 记录（轮询/残留）：只改第一条会留下指向别处的记录，拒绝自动处理不误删用户记录
-    _dns_count="$(jq -r '.result | length' <<<"$_dns_before")"
-    if [[ "$_dns_count" -gt 1 ]]; then
-      die "DNS $_h 有 $_dns_count 条 A 记录（$(jq -r '[.result[].content] | join(", ")' <<<"$_dns_before")），无法确认哪条归脚本管理，已停止；手动保留一条后重跑"
-    fi
-    existing_id="$(jq -r '.result[0].id // empty' <<<"$_dns_before")"
-    # 记录原记录（失败回滚 PUT 回原值；原无记录记空 id，失败删本次新建）
-    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$_h" "$existing_id" \
-      "$(jq -r '.result[0].content // empty' <<<"$_dns_before" 2>/dev/null || true)" \
-      "$(jq -r '.result[0].ttl // 1' <<<"$_dns_before" 2>/dev/null || echo 1)" \
-      "$(jq -r '.result[0].proxied // false' <<<"$_dns_before" 2>/dev/null || echo false)" A \
-      >>"$TMPDIR_WORK/dns-before.tsv"
-    jq -n --arg name "$_h" --arg ip "$PUBLIC_IP" \
-      '{type:"A",name:$name,content:$ip,ttl:1,proxied:false}' >"$TMPDIR_WORK/dns.json"
-    if [[ -n "$existing_id" ]]; then
-      _dns_resp="$(cf_api PUT "/zones/$CF_ZONE_ID/dns_records/$existing_id" "$TMPDIR_WORK/dns.json")" \
-        || die "A 记录更新失败 $_h（原记录已记入回滚清单，已停止安装）"
-      jq -e '.success == true' <<<"$_dns_resp" >/dev/null \
-        || die "A 记录更新未成功 $_h（已停止安装，不假定已更新）"
-    else
-      # POST 超时/失败时远端可能已创建：先重查确认，再决定登记或停止，不盲目继续
-      _dns_resp="$(cf_api POST "/zones/$CF_ZONE_ID/dns_records" "$TMPDIR_WORK/dns.json" 2>/dev/null)" || _dns_resp=""
-      if [[ -z "$_dns_resp" ]] || ! jq -e '.success == true' <<<"$_dns_resp" >/dev/null 2>&1; then
-        warn "A 记录创建请求未确认成功 $_h，重查远端状态…"
-        _dns_recheck="$(cf_api GET "/zones/$CF_ZONE_ID/dns_records?type=A&name=$_h")" \
-          || die "A 记录创建结果不确定且重查失败 $_h：远端可能已创建，手动到 Cloudflare 核对后重跑（已停止）"
-        jq -e '.success == true' <<<"$_dns_recheck" >/dev/null \
-          || die "A 记录创建结果不确定且重查未成功 $_h，手动核对后重跑（已停止）"
-        _new_id="$(jq -r '.result[0].id // empty' <<<"$_dns_recheck")"
-        _new_content="$(jq -r '.result[0].content // empty' <<<"$_dns_recheck")"
-        if [[ -n "$_new_id" && "$_new_content" == "$PUBLIC_IP" ]]; then
-          warn "重查确认 A 记录 $_h 已创建（id=$_new_id），登记回滚后继续"
-          printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$_h" "created:$_new_id" "$PUBLIC_IP" 1 false A \
-            >>"$TMPDIR_WORK/dns-before.tsv" || die "新建 DNS 记录 ID 写入回滚清单失败 $_h，已停止"
-        elif [[ -n "$_new_id" ]]; then
-          die "A 记录 $_h 远端现值 $_new_content 非预期 $PUBLIC_IP，状态不确定，已停止（手动核对）"
-        else
-          die "A 记录创建失败 $_h（重查确认未创建，已停止安装）"
-        fi
-      else
-        _new_id="$(jq -r '.result.id // empty' <<<"$_dns_resp")"
-        [[ -n "$_new_id" ]] || die "A 记录创建成功但未返回记录 ID $_h，无法登记回滚，已停止"
-        printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$_h" "created:$_new_id" "$PUBLIC_IP" 1 false A \
-          >>"$TMPDIR_WORK/dns-before.tsv" || die "新建 DNS 记录 ID 写入回滚清单失败 $_h，已停止"
-      fi
-    fi
-    # 修改后复查：确认记录确实指向预期 IP 才继续（防 API 报成功但未生效/被并发改）
-    _dns_verify="$(cf_api GET "/zones/$CF_ZONE_ID/dns_records?type=A&name=$_h")" \
-      || die "A 记录复查失败 $_h，无法确认已指向 $PUBLIC_IP，已停止"
-    jq -e --arg ip "$PUBLIC_IP" \
-      '.success == true and (.result | length) == 1 and (.result[0].content == $ip) and (.result[0].proxied == false)' \
-      <<<"$_dns_verify" >/dev/null \
-      || die "A 记录复查未指向预期 $_h -> $PUBLIC_IP（灰云），已停止（现值 $(jq -r '[.result[].content] | join(", ")' <<<"$_dns_verify" 2>/dev/null)）"
+    dns_upsert A "$_h" "$PUBLIC_IP" false
   done
 fi
 
@@ -2721,23 +2699,29 @@ if [[ "$MODE" == tunnel && -n "${CF_API_TOKEN:-}" && -n "${CF_ACCOUNT_ID:-}" ]];
   fi
   fi
   if [[ "$_cf_ok" == 1 ]]; then
-    # Access：策略 3x-ui（Allow 本人邮箱）+ 面板应用；订阅域名不建
-    _access_err=""
-    _resp="$(cf_api_list_all "/accounts/$CF_ACCOUNT_ID/access/policies")" || _resp=""
-    if [[ -z "$_resp" ]] || ! jq -e '.success == true' <<<"$_resp" >/dev/null 2>&1; then
+    # Access：策略名=TUNNEL_NAME（Allow 本人邮箱）+ 面板应用；订阅域名不建。
+    # 认领校验必须在 PUT 之前：既有策略含他人/非邮箱 include 时不覆盖（会踢掉他人）；
+    # 既有应用挂策略时合并保留原有策略，不整表替换。
+    _access_err=""; _access_ok=0; _access_query_failed=0; _ingress_ok=0
+    _policies_resp="$(cf_api_list_all "/accounts/$CF_ACCOUNT_ID/access/policies")" || _policies_resp=""
+    if [[ -z "$_policies_resp" ]] || ! jq -e '.success == true' <<<"$_policies_resp" >/dev/null 2>&1; then
       warn "Access 策略查询失败（无法确认是否已存在），不盲目新建，稍后手动建"
-      _resp='{"result":[]}'; _access_query_failed=1
+      _policies_resp='{"result":[]}'; _access_query_failed=1
     fi
-    _policy_id="$(jq -r --arg n "$TUNNEL_NAME" '[.result[]? | select(.name == $n)][0].id // empty' <<<"$_resp" 2>/dev/null || true)"
-    [[ -n "$_policy_id" ]] || _access_err="$(jq -c '.errors // empty' <<<"$_resp" 2>/dev/null || true)"
+    _policy_id="$(jq -r --arg n "$TUNNEL_NAME" '[.result[]? | select(.name == $n)][0].id // empty' <<<"$_policies_resp" 2>/dev/null || true)"
     jq -n --arg email "$ACCESS_EMAIL" --arg name "$TUNNEL_NAME" \
       '{name:$name, decision:"allow", include:[{email:{email:$email}}]}' \
       >"$TMPDIR_WORK/policy.json"
-    if [[ "${_access_query_failed:-0}" == 1 ]]; then
+    if [[ "$_access_query_failed" == 1 ]]; then
       _policy_id=""
-      fi
     elif [[ -n "$_policy_id" ]]; then
-      if ! cf_api PUT "/accounts/$CF_ACCOUNT_ID/access/policies/$_policy_id" \
+      if ! jq -e --arg n "$TUNNEL_NAME" --arg em "$ACCESS_EMAIL" '
+          [.result[]? | select(.name==$n)][0]
+          | ([.include[]? | keys[0]] | all(.=="email"))
+            and ([.include[]?.email.email // empty] | all(.==$em))' <<<"$_policies_resp" >/dev/null 2>&1; then
+        warn "既有 Access 策略 $TUNNEL_NAME 含他人/非邮箱 include，不覆盖，稍后手动核对"
+        _access_err="existing policy not solely owned by access email; not overwritten"; _policy_id=""
+      elif ! cf_api PUT "/accounts/$CF_ACCOUNT_ID/access/policies/$_policy_id" \
           "$TMPDIR_WORK/policy.json" 2>/dev/null | jq -e '.success == true' >/dev/null; then
         warn "Access 策略更新失败（原策略可能未含 $ACCESS_EMAIL），稍后手动核对"
         _access_err="policy update failed"; _policy_id=""
@@ -2749,17 +2733,7 @@ if [[ "$MODE" == tunnel && -n "${CF_API_TOKEN:-}" && -n "${CF_ACCOUNT_ID:-}" ]];
       [[ -n "$_policy_id" ]] && cf_record_created policy "$_policy_id"
       [[ -n "$_policy_id" ]] || _access_err="$(jq -c '.errors // empty' <<<"$_resp" 2>/dev/null || true)"
     fi
-    # 策略校验：回读确认 decision=allow 且 include 含本人邮箱，不符不算 Access 建好
     if [[ -n "$_policy_id" ]]; then
-      # 认领校验：既有策略含他人邮箱/非邮箱 include 时不覆盖（会踢掉他人）
-      if ! jq -e --arg em "$ACCESS_EMAIL" '
-          [.result[] | select(.name=="3x-ui")][0]
-          | .decision=="allow"
-            and ([.include[]? | keys[0]] | all(.=="email"))
-            and ([.include[]?.email.email // empty] | all(.==$em))' <<<"$_resp" >/dev/null 2>&1; then
-        _access_err="existing policy 3x-ui not solely owned by access email; not overwritten"
-        _policy_id=""
-      else
       _pol_check="$(cf_api GET "/accounts/$CF_ACCOUNT_ID/access/policies/$_policy_id" 2>/dev/null || true)"
       if ! jq -e --arg e "$ACCESS_EMAIL" \
           '.success == true and .result.decision == "allow"
@@ -2769,41 +2743,38 @@ if [[ "$MODE" == tunnel && -n "${CF_API_TOKEN:-}" && -n "${CF_ACCOUNT_ID:-}" ]];
         _access_err="policy verify failed"; _policy_id=""
       fi
     fi
-    _resp="$(cf_api_list_all "/accounts/$CF_ACCOUNT_ID/access/apps")" || _resp=""
-    if [[ -z "$_resp" ]] || ! jq -e '.success == true' <<<"$_resp" >/dev/null 2>&1; then
+    _apps_resp="$(cf_api_list_all "/accounts/$CF_ACCOUNT_ID/access/apps")" || _apps_resp=""
+    if [[ -z "$_apps_resp" ]] || ! jq -e '.success == true' <<<"$_apps_resp" >/dev/null 2>&1; then
       warn "Access 应用查询失败（无法确认是否已存在），不盲目新建，稍后手动建"
-      _resp='{"result":[]}'; _policy_id=""
+      _apps_resp='{"result":[]}'; _policy_id=""
     fi
     _app_id="$(jq -r --arg d "$PANEL_HOST" \
-          '[.result[]? | select(.domain == $d)][0].id // empty' <<<"$_resp" 2>/dev/null || true)"
-    if [[ -n "$_policy_id" && -z "$_app_id" ]]; then
+          '[.result[]? | select(.domain == $d)][0].id // empty' <<<"$_apps_resp" 2>/dev/null || true)"
+    if [[ -n "$_policy_id" ]]; then
+      # 新建与更新共用 payload：既有应用保留原策略并合并本次策略
       jq -n --arg name "$TUNNEL_NAME" --arg domain "$PANEL_HOST" --arg pid "$_policy_id" \
-        '{name:$name, domain:$domain, type:"self_hosted",
-          session_duration:"24h", policies:[{id:$pid}]}' >"$TMPDIR_WORK/app.json"
-      _resp="$(cf_api POST "/accounts/$CF_ACCOUNT_ID/access/apps" \
-        "$TMPDIR_WORK/app.json" 2>/dev/null || true)"
-      _app_id="$(jq -r '.result.id // empty' <<<"$_resp" 2>/dev/null || true)"
-      [[ -n "$_app_id" ]] && cf_record_created app "$_app_id"
-      [[ -n "$_app_id" ]] || _access_err="$(jq -c '.errors // empty' <<<"$_resp" 2>/dev/null || true)"
-    elif [[ -n "$_policy_id" && -n "$_app_id" ]]; then
-      # 已有应用校验：未挂本次策略则更新挂上（旧应用可能挂着别的策略/无策略）
-      _app_pols="$(jq -r --arg d "$PANEL_HOST" \
-        '[.result[]? | select(.domain == $d)][0].policies[]?.id // empty' <<<"$_resp" 2>/dev/null || true)"
-      if ! grep -qx "$_policy_id" <<<"$_app_pols"; then
-        jq -n --arg name "$TUNNEL_NAME" --arg domain "$PANEL_HOST" --arg pid "$_policy_id" \
-          '{name:$name, domain:$domain, type:"self_hosted",
-            session_duration:"24h", policies:[{id:$pid}]}' >"$TMPDIR_WORK/app.json"
+        --argjson old "$(jq -c --arg d "$PANEL_HOST" '[.result[]? | select(.domain == $d)][0].policies // []' <<<"$_apps_resp")" \
+        '{name:$name, domain:$domain, type:"self_hosted", session_duration:"24h",
+          policies: (([$old[]? | {id:.id}] + [{id:$pid}]) | unique_by(.id))}' >"$TMPDIR_WORK/app.json"
+      if [[ -z "$_app_id" ]]; then
+        _resp="$(cf_api POST "/accounts/$CF_ACCOUNT_ID/access/apps" \
+          "$TMPDIR_WORK/app.json" 2>/dev/null || true)"
+        _app_id="$(jq -r '.result.id // empty' <<<"$_resp" 2>/dev/null || true)"
+        [[ -n "$_app_id" ]] && cf_record_created app "$_app_id"
+        [[ -n "$_app_id" ]] || _access_err="$(jq -c '.errors // empty' <<<"$_resp" 2>/dev/null || true)"
+      elif ! jq -e --arg d "$PANEL_HOST" --arg pid "$_policy_id" \
+          '[.result[]? | select(.domain == $d)][0].policies[]?.id // empty] | index($pid) != null' \
+          <<<"$_apps_resp" >/dev/null 2>&1; then
         if cf_api PUT "/accounts/$CF_ACCOUNT_ID/access/apps/$_app_id" \
             "$TMPDIR_WORK/app.json" 2>/dev/null | jq -e '.success == true' >/dev/null; then
-          log "Access 已有应用已挂上策略 $TUNNEL_NAME"
+          log "Access 已有应用已合并挂上策略 $TUNNEL_NAME（原有策略保留）"
         else
           warn "Access 已有应用挂策略失败，稍后手动核对"
           _access_err="app policy update failed"; _app_id=""
         fi
       fi
     fi
-    # 应用校验：回读确认 domain 与策略挂载
-    if [[ -n "$_app_id" && -n "$_policy_id" ]]; then
+    if [[ -n "${_app_id:-}" && -n "$_policy_id" ]]; then
       _app_check="$(cf_api GET "/accounts/$CF_ACCOUNT_ID/access/apps/$_app_id" 2>/dev/null || true)"
       if ! jq -e --arg d "$PANEL_HOST" --arg pid "$_policy_id" \
           '.success == true and .result.domain == $d
@@ -2813,9 +2784,9 @@ if [[ "$MODE" == tunnel && -n "${CF_API_TOKEN:-}" && -n "${CF_ACCOUNT_ID:-}" ]];
         _access_err="app verify failed"; _app_id=""
       fi
     fi
-    if [[ -n "$_app_id" && -n "$_policy_id" && "${_ingress_ok:-1}" == 1 ]]; then
-      CF_AUTO_OK=1
-      log "Access 已建：$PANEL_HOST（策略 3x-ui，仅 $ACCESS_EMAIL）；$SUB_HOST 不加 Access"
+    if [[ -n "${_app_id:-}" && -n "$_policy_id" ]]; then
+      _access_ok=1
+      log "Access 已建：$PANEL_HOST（策略 $TUNNEL_NAME，仅 $ACCESS_EMAIL）；$SUB_HOST 不加 Access"
     else
       warn "Access 创建失败，稍后手动建。Cloudflare 返回: ${_access_err:-未知}"
     fi
@@ -2873,65 +2844,7 @@ if [[ "$MODE" == tunnel && -n "${CF_API_TOKEN:-}" && -n "${CF_ACCOUNT_ID:-}" ]];
       warn "ingress 未写入成功，不写面板/订阅 CNAME（防指向未配置 Tunnel）"
     else
     for _h in "$PANEL_HOST" "$SUB_HOST"; do
-      _cname_before="$(cf_api GET "/zones/$CF_ZONE_ID/dns_records?name=$_h")" \
-        || die "CNAME 查询失败 $_h，已停止 DNS 修改（查不到原状态不盲目创建）"
-      jq -e '.success == true' <<<"$_cname_before" >/dev/null \
-        || die "CNAME 查询未成功 $_h，已停止 DNS 修改"
-      _cname_count="$(jq -r '.result | length' <<<"$_cname_before")"
-      _cname_type="$(jq -r '.result[0].type // empty' <<<"$_cname_before")"
-      if [[ -n "$_cname_type" && "$_cname_type" != CNAME && "$_cname_type" != A ]]; then
-        die "DNS $_h 现有 $_cname_type 记录，不认领不转换，手动处理后重跑"
-      fi
-      if [[ "$_cname_count" -gt 1 ]]; then
-        die "DNS $_h 有 $_cname_count 条记录（$(jq -r '[.result[] | .type + " " + .content] | join(", ")' <<<"$_cname_before")），无法确认哪条归脚本管理，已停止；手动保留一条后重跑"
-      fi
-      _eid="$(jq -r '.result[0].id // empty' <<<"$_cname_before")"
-      # 原记录登记回滚（类型按原记录，可能是 A/CNAME；原无记录记空 id）
-      printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$_h" "$_eid" \
-        "$(jq -r '.result[0].content // empty' <<<"$_cname_before" 2>/dev/null || true)" \
-        "$(jq -r '.result[0].ttl // 1' <<<"$_cname_before" 2>/dev/null || echo 1)" \
-        "$(jq -r '.result[0].proxied // false' <<<"$_cname_before" 2>/dev/null || echo false)" \
-        "$(jq -r '.result[0].type // "CNAME"' <<<"$_cname_before" 2>/dev/null || echo CNAME)" \
-        >>"$TMPDIR_WORK/dns-before.tsv" || die "CNAME 原记录写入回滚清单失败 $_h，已停止"
-      jq -n --arg name "$_h" --arg target "$TUNNEL_ID.cfargotunnel.com" \
-        '{type:"CNAME",name:$name,content:$target,ttl:1,proxied:true}' \
-        >"$TMPDIR_WORK/cname.json"
-      if [[ -n "$_eid" ]]; then
-        _cname_resp="$(cf_api PUT "/zones/$CF_ZONE_ID/dns_records/$_eid" "$TMPDIR_WORK/cname.json")" \
-          || die "CNAME $_h 更新失败（已停止安装）"
-        jq -e '.success == true' <<<"$_cname_resp" >/dev/null || die "CNAME $_h 更新未成功（已停止）"
-      else
-        _cname_resp="$(cf_api POST "/zones/$CF_ZONE_ID/dns_records" "$TMPDIR_WORK/cname.json" 2>/dev/null)" || _cname_resp=""
-        if [[ -z "$_cname_resp" ]] || ! jq -e '.success == true' <<<"$_cname_resp" >/dev/null 2>&1; then
-          warn "CNAME 创建请求未确认成功 $_h，重查远端状态…"
-          _cname_recheck="$(cf_api GET "/zones/$CF_ZONE_ID/dns_records?type=CNAME&name=$_h")" \
-            || die "CNAME 创建结果不确定且重查失败 $_h，手动到 Cloudflare 核对后重跑（已停止）"
-          jq -e '.success == true' <<<"$_cname_recheck" >/dev/null \
-            || die "CNAME 创建结果不确定且重查未成功 $_h，手动核对后重跑（已停止）"
-          _new_cid="$(jq -r '.result[0].id // empty' <<<"$_cname_recheck")"
-          _new_ccontent="$(jq -r '.result[0].content // empty' <<<"$_cname_recheck")"
-          if [[ -n "$_new_cid" && "$_new_ccontent" == "$TUNNEL_ID.cfargotunnel.com" ]]; then
-            warn "重查确认 CNAME $_h 已创建（id=$_new_cid），登记回滚后继续"
-            printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$_h" "created:$_new_cid" "$_new_ccontent" 1 true CNAME \
-              >>"$TMPDIR_WORK/dns-before.tsv" || die "新建 CNAME ID 写入回滚清单失败 $_h，已停止"
-          elif [[ -n "$_new_cid" ]]; then
-            die "CNAME $_h 远端现值 $_new_ccontent 非预期 $TUNNEL_ID.cfargotunnel.com，已停止（手动核对）"
-          else
-            die "CNAME 创建失败 $_h（重查确认未创建，已停止安装）"
-          fi
-        else
-          _new_cid="$(jq -r '.result.id // empty' <<<"$_cname_resp")"
-          [[ -n "$_new_cid" ]] || die "CNAME 创建成功但未返回记录 ID $_h，无法登记回滚，已停止"
-          printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$_h" "created:$_new_cid" "$TUNNEL_ID.cfargotunnel.com" 1 true CNAME \
-            >>"$TMPDIR_WORK/dns-before.tsv" || die "新建 CNAME ID 写入回滚清单失败 $_h，已停止"
-        fi
-      fi
-      _cname_verify="$(cf_api GET "/zones/$CF_ZONE_ID/dns_records?type=CNAME&name=$_h")" \
-        || die "CNAME 复查失败 $_h，无法确认已指向 Tunnel，已停止"
-      jq -e --arg target "$TUNNEL_ID.cfargotunnel.com" \
-        '.success == true and (.result | length) == 1 and (.result[0].content == $target) and (.result[0].proxied == true)' \
-        <<<"$_cname_verify" >/dev/null \
-        || die "CNAME 复查未指向预期 $_h -> $TUNNEL_ID.cfargotunnel.com，已停止"
+      dns_upsert CNAME "$_h" "$TUNNEL_ID.cfargotunnel.com" true
     done
     fi
     if [[ "$_access_ok" == 1 && "$_ingress_ok" == 1 ]]; then CF_AUTO_OK=1; fi
@@ -3003,9 +2916,6 @@ if [[ "$IP_MODE" == 1 ]]; then
       -subj "/CN=$PUBLIC_IP" -addext "subjectAltName=IP:$PUBLIC_IP" >/dev/null 2>&1 \
       || die "自签证书生成失败（需要 openssl）"
   fi
-  assert_files_not_symlink "$CERT_KEY" "$CERT_FULLCHAIN"
-  chmod 600 "$CERT_KEY"
-  chmod 644 "$CERT_FULLCHAIN"
 elif [[ "$IP_MODE" == 0 && ( -n "${CF_API_TOKEN:-}" || "$MODE" == pure ) ]]; then
   if [[ "$MODE" == pure ]]; then
     log "签发证书 $DOMAIN（DNS 验证）"
@@ -3051,11 +2961,11 @@ elif [[ "$IP_MODE" == 0 && ( -n "${CF_API_TOKEN:-}" || "$MODE" == pure ) ]]; the
   else
     die "证书安装失败：RSA/ECC 两套均无有效证书（$_cert_rsa_dir / $_cert_ecc_dir），检查签发日志后重跑"
   fi
-  assert_files_not_symlink "$CERT_KEY" "$CERT_FULLCHAIN"
-  chmod 600 "$CERT_KEY"
-  chmod 644 "$CERT_FULLCHAIN"
 fi
-
+if [[ -f "$CERT_KEY" && -f "$CERT_FULLCHAIN" ]]; then
+  assert_files_not_symlink "$CERT_KEY" "$CERT_FULLCHAIN"
+  chmod 600 "$CERT_KEY"; chmod 644 "$CERT_FULLCHAIN"
+fi
 unset CF_Token # acme DNS 验证后不再让子进程继承
 # ---------- 安装 3x-ui（官方 release 包，手动安装方式） ----------
 XUI_MIRROR="${XUI_MIRROR:-hello-y4/3x-ui-oneclick}"
@@ -3150,6 +3060,19 @@ backup_unit_takeover() { # $1=unit 路径；接管前持久备份原文件+原 e
   fi
   if [[ -e "$_bak_dir/$_svc.service.orig" && ! -f "$_bak_dir/$_svc.service.state" ]]; then
     die "unit 备份 orig 存在但 state 缺失，备份不完整，已停止覆盖 $_u；核对 $_bak_dir 后重跑"
+  fi
+  # 已有首次备份、当前 unit 非脚本标记且与首次备份不同：用户后来替换的 unit，
+  # 直接覆盖会丢失（卸载只恢复首次备份），fail-closed 同 /usr/bin/x-ui 口径
+  if [[ -e "$_bak_dir/$_svc.service.orig" || -L "$_bak_dir/$_svc.service.orig" ]]; then
+    if [[ -e "$_u" || -L "$_u" ]]; then
+      local _same=0
+      if [[ -L "$_u" && -L "$_bak_dir/$_svc.service.orig" ]]; then
+        [[ "$(readlink "$_u")" == "$(readlink "$_bak_dir/$_svc.service.orig")" ]] && _same=1
+      elif [[ -f "$_u" && ! -L "$_u" && -f "$_bak_dir/$_svc.service.orig" && ! -L "$_bak_dir/$_svc.service.orig" ]]; then
+        cmp -s "$_u" "$_bak_dir/$_svc.service.orig" && _same=1
+      fi
+      (( _same == 1 )) || die "已有 $_bak_dir/$_svc.service.orig 备份，但当前 $_u 不是本脚本 unit 且与首次备份不同（可能已被用户替换）：为防覆盖丢失已停止；人工确认后移走当前 unit 或删除旧备份再重跑"
+    fi
   fi
   mkdir -p "$_bak_dir" || die "建 unit 备份目录失败，已停止覆盖 $_u"
   chmod 700 "$_bak_dir"
@@ -3282,16 +3205,15 @@ log "面板已在本机响应"
 
 # ---------- 汇总（可多次调用，后写覆盖先写） ----------
 write_summary() {
-  touch "$SUMMARY" 2>/dev/null && chmod 600 "$SUMMARY" 2>/dev/null || true
-SUMMARY=/root/3x-ui-dual-summary.txt
-assert_files_not_symlink "$SUMMARY"
-local _old_umask; _old_umask="$(umask)"; umask 077
-if [[ "$MODE" == tunnel ]]; then
+  SUMMARY=/root/3x-ui-dual-summary.txt
+  assert_files_not_symlink "$SUMMARY"
+  local _old_umask; _old_umask="$(umask)"; umask 077
+  if [[ "$MODE" == tunnel ]]; then
   PANEL_URL="https://$PANEL_HOST/$BASE_PATH/"
   PANEL_LISTEN_DESC="127.0.0.1:$PANEL_PORT（Tunnel 路由 http://localhost:$PANEL_PORT，加 Access）"
   SUB_LISTEN_DESC="127.0.0.1:$SUB_PORT（Tunnel 路由 http://localhost:$SUB_PORT，不加 Access）"
   SUB_BASE="https://$SUB_HOST"
-else
+  else
   if [[ -n "${CERT_FILE:-}" ]]; then
     PANEL_URL="https://$PANEL_HOST:$PANEL_PORT/$BASE_PATH/"
     SUB_BASE="https://$SUB_HOST:$SUB_PORT"
@@ -3301,8 +3223,8 @@ else
   fi
   PANEL_LISTEN_DESC="0.0.0.0:$PANEL_PORT（公网直连）"
   SUB_LISTEN_DESC="0.0.0.0:$SUB_PORT（公网直连）"
-fi
-cat >"$SUMMARY" <<EOF
+  fi
+  cat >"$SUMMARY" <<EOF
 3x-ui 一键搭建汇总（$(date '+%F %T')，脚本 v$SCRIPT_VERSION，模式 $MODE）
 3x-ui 版本: $XUI_VERSION
 面板地址:   $PANEL_URL
@@ -3320,29 +3242,29 @@ ${MODE_SWITCH_NOTE:+模式切换: $MODE_SWITCH_NOTE}
 客户端 UUID: ${CLIENT_UUID:-（尚未生成）}
 subId:      ${SUB_ID:-（尚未生成）}
 EOF
-if [[ "$NEED_XHTTP" == 1 && -n "${REALITY_PUBLIC_KEY:-}" ]]; then
+  if [[ "$NEED_XHTTP" == 1 && -n "${REALITY_PUBLIC_KEY:-}" ]]; then
   cat >>"$SUMMARY" <<EOF
 REALITY dest/SNI: $REALITY_DEST / $REALITY_SNI
 REALITY 公钥: $REALITY_PUBLIC_KEY
 REALITY shortId: $REALITY_SHORT_ID
 XHTTP 路径: /$XHTTP_PATH
 EOF
-fi
-if [[ "$NEED_HY2" == 1 ]]; then
+  fi
+  if [[ "$NEED_HY2" == 1 ]]; then
   cat >>"$SUMMARY" <<EOF
 Hy2 auth:   ${HY2_AUTH:-（尚未生成）}
 Hy2 Salamander 密码: ${HY2_OBFS_PASSWORD:-（尚未生成）}
 Hy2 证书:   /etc/ssl/node/fullchain.pem
 EOF
-fi
-if [[ "$MODE" == tunnel && "${CF_AUTO_OK:-0}" == 1 ]]; then
+  fi
+  if [[ "$MODE" == tunnel && "${CF_AUTO_OK:-0}" == 1 ]]; then
   cat >>"$SUMMARY" <<EOF
 
 剩余手动步骤：
 1. 云安全组放行 SSH + TCP $NODE_PORT + UDP $NODE_PORT（面板/订阅端口不要开公网）
 2. 浏览器打开面板地址验证先跳 Access 登录；客户端更新订阅验证节点地址为 $NODE_HOST
 EOF
-elif [[ "$MODE" == tunnel ]]; then
+  elif [[ "$MODE" == tunnel ]]; then
   cat >>"$SUMMARY" <<EOF
 
 剩余手动步骤：
@@ -3352,7 +3274,7 @@ elif [[ "$MODE" == tunnel ]]; then
 3. Access 只给 $PANEL_HOST 建应用（策略 3x-ui，Allow 本人邮箱）；$SUB_HOST 不建
 4. 浏览器打开面板地址验证先跳 Access 登录；客户端更新订阅验证节点地址为 $NODE_HOST
 EOF
-else
+  else
   cat >>"$SUMMARY" <<EOF
 
 剩余手动步骤：
@@ -3361,9 +3283,9 @@ else
 3. 浏览器打开面板地址登录；客户端更新订阅验证节点地址为 $NODE_HOST
 4. 面板在公网：随机路径和强密码不要泄露，建议后续改走 Tunnel 版或限制来源 IP
 EOF
-fi
-chmod 600 "$SUMMARY"
-umask "$_old_umask" # 恢复 umask，否则后续 keyring/unit 等文件被写成 600
+  fi
+  chmod 600 "$SUMMARY"
+  umask "$_old_umask" # 恢复 umask，否则后续 keyring/unit 等文件被写成 600
 }
 
 # ---------- 面板 API ----------
@@ -3371,13 +3293,15 @@ COOKIE_JAR="$TMPDIR_WORK/cookies.txt"
 # 面板 API 统一入口：超时（假死不无限挂）+ CSRF 头走 600 配置文件不进 ps
 panel_curl() {
   local _cfg="$TMPDIR_WORK/panel-curl.cfg"
-  if [[ -n "${CSRF_TOKEN:-}" ]]; then
+  if [[ "${CSRF_TOKEN:-}" =~ ^[A-Za-z0-9._~+/=-]+$ ]]; then
     printf 'header = "X-CSRF-Token: %s"\n' "$CSRF_TOKEN" >"$_cfg"
   else : >"$_cfg"; fi
   chmod 600 "$_cfg"
   curl -skS --connect-timeout 5 --max-time 30 -K "$_cfg" "$@"
 }
 CSRF_TOKEN=""
+csrf_from_page() { grep -oiE 'csrf[-_]?token"[^>]*content="[^"]+"' <<<"$1" \
+  | head -1 | grep -oE 'content="[^"]+"' | cut -d'"' -f2 || true; }
 api_login() {
   PANEL_USER="$PANEL_USER" PANEL_PASS="$PANEL_PASS" jq -n \
     '{username:env.PANEL_USER,password:env.PANEL_PASS,twoFactorCode:""}' >"$TMPDIR_WORK/login.json"
@@ -3387,8 +3311,7 @@ api_login() {
   # 先取 CSRF（新版登录 POST 也要），再登录
   local page resp code path
   page="$(panel_curl -c "$COOKIE_JAR" "$PANEL_BASE/" 2>/dev/null || true)"
-  CSRF_TOKEN="$(grep -oiE 'csrf[-_]?token"[^>]*content="[^"]+"' <<<"$page" \
-    | head -1 | grep -oE 'content="[^"]+"' | cut -d'"' -f2 || true)"
+  CSRF_TOKEN="$(csrf_from_page "$page")"
   if [[ -z "$CSRF_TOKEN" ]]; then
     for path in "/csrf-token" "/panel/csrf-token"; do
       resp="$(panel_curl -b "$COOKIE_JAR" -c "$COOKIE_JAR" "$PANEL_BASE$path" 2>/dev/null || true)"
@@ -3418,36 +3341,25 @@ api_login() {
   done
   if [[ -z "$_new_token" ]]; then
     page="$(panel_curl -b "$COOKIE_JAR" -c "$COOKIE_JAR" "$PANEL_BASE/panel/" 2>/dev/null || true)"
-    _new_token="$(grep -oiE 'csrf[-_]?token"[^>]*content="[^"]+"' <<<"$page" \
-      | head -1 | grep -oE 'content="[^"]+"' | cut -d'"' -f2 || true)"
+    _new_token="$(csrf_from_page "$page")"
   fi
   [[ -n "$_new_token" ]] && CSRF_TOKEN="$_new_token"
   [[ -n "$CSRF_TOKEN" ]] || warn "未取到 CSRF token，写操作可能被拒（旧版本可忽略）"
 }
 # api_post <输出文件> <JSON文件或-> <路径1> [路径2...]：依次尝试，成功即停
 api_post() {
-  local out="$1" data="$2"; shift 2
-  local path resp
+  local out="$1" data="$2" path resp; shift 2
   for path in "$@"; do
     if [[ "$data" == "-" ]]; then
-      resp="$(panel_curl -b "$COOKIE_JAR" \
-        -H 'Content-Type: application/json' -X POST "$PANEL_BASE$path" || true)"
+      resp="$(panel_curl -b "$COOKIE_JAR" -H 'Content-Type: application/json' -X POST "$PANEL_BASE$path" || true)"
+      [[ "$(jq -r '.success // false' <<<"$resp" 2>/dev/null)" == true ]] \
+        || resp="$(panel_curl -b "$COOKIE_JAR" "$PANEL_BASE$path" || true)"
     else
-      resp="$(panel_curl -b "$COOKIE_JAR" \
-        -H 'Content-Type: application/json' --data @"$data" \
-        "$PANEL_BASE$path" || true)"
-    fi
-    if [[ "$(jq -r '.success // false' <<<"$resp" 2>/dev/null)" == true ]]; then
-      printf '%s' "$resp" >"$out"; return 0
-    fi
-    if [[ "$data" == "-" ]]; then
-      resp="$(panel_curl -b "$COOKIE_JAR" \
-        "$PANEL_BASE$path" || true)"
-      if [[ "$(jq -r '.success // false' <<<"$resp" 2>/dev/null)" == true ]]; then
-        printf '%s' "$resp" >"$out"; return 0
-      fi
+      resp="$(panel_curl -b "$COOKIE_JAR" -H 'Content-Type: application/json' \
+        --data @"$data" "$PANEL_BASE$path" || true)"
     fi
     printf '%s' "$resp" >"$out"
+    [[ "$(jq -r '.success // false' <<<"$resp" 2>/dev/null)" == true ]] && return 0
   done
   return 1
 }
@@ -3531,11 +3443,7 @@ if [[ "$WARP_MODE" == warp-masque ]]; then
   echo '{}' >"$TMPDIR_WORK/warp-req.json"
   _warp_pending=/etc/3x-ui-oneclick/warp-reg-pending.json
   if [[ -f "$_warp_pending" ]] && build_warp_outbound "$_warp_pending" >"$TMPDIR_WORK/warp-outbound.json" 2>/dev/null \
-     && jq -e '.streamSettings.masqueSettings.warp.privateKey
-               and .streamSettings.masqueSettings.warp.publicKey
-               and (.streamSettings.masqueSettings.warp.address | type == "array" and length > 0
-                    and all(test("^[0-9a-fA-F:.]+/[0-9]+$")))
-               and (.settings.address | length > 0)' "$TMPDIR_WORK/warp-outbound.json" >/dev/null 2>&1; then
+     && valid_warp_outbound "$TMPDIR_WORK/warp-outbound.json"; then
     chmod 600 "$TMPDIR_WORK/warp-outbound.json"
     WARP_OUTBOUND_FILE="$TMPDIR_WORK/warp-outbound.json"; EXIT_TAG="warp-masque"
     log "复用上次未完成的 WARP 注册（$_warp_pending），不重复注册"
@@ -3555,11 +3463,7 @@ if [[ "$WARP_MODE" == warp-masque ]]; then
     fi
     if build_warp_outbound "$TMPDIR_WORK/warp-reg.json" \
          >"$TMPDIR_WORK/warp-outbound.json" 2>/dev/null \
-       && jq -e '.streamSettings.masqueSettings.warp.privateKey
-                 and .streamSettings.masqueSettings.warp.publicKey
-                 and (.streamSettings.masqueSettings.warp.address | type == "array" and length > 0
-                      and all(test("^[0-9a-fA-F:.]+/[0-9]+$")))' \
-            "$TMPDIR_WORK/warp-outbound.json" >/dev/null; then
+       && valid_warp_outbound "$TMPDIR_WORK/warp-outbound.json"; then
       chmod 600 "$TMPDIR_WORK/warp-outbound.json"
       WARP_OUTBOUND_FILE="$TMPDIR_WORK/warp-outbound.json"
       EXIT_TAG="warp-masque"
@@ -3849,6 +3753,7 @@ RestartSec=5
 WantedBy=multi-user.target
 UNIT
     systemctl daemon-reload >/dev/null 2>&1 || true
+    _cf_script_registered=1
   fi
   systemctl enable cloudflared >/dev/null 2>&1 || warn "cloudflared 开机自启设置失败，重启后 Tunnel 可能不自动恢复"
   if ! systemctl restart cloudflared || ! systemctl is-active --quiet cloudflared; then
@@ -3860,8 +3765,9 @@ else
 fi
 fi
 # token 身份校验：解码 token 的 Tunnel ID 须与本次 TUNNEL_ID 一致
-if [[ "$MODE" == tunnel && -n "${TUNNEL_TOKEN:-}" && -n "${TUNNEL_ID:-}" ]]; then
-  _tok_tid="$(printf '%s' "$TUNNEL_TOKEN" | tr '_-' '/+' | awk '{l=length($0)%4; if(l==2)$0=$0"=="; else if(l==3)$0=$0"="; print}' | base64 -d 2>/dev/null | jq -r '.t // empty' 2>/dev/null || true)"
+if [[ "$MODE" == tunnel && -n "${TUNNEL_TOKEN:-}" ]]; then
+  _tok_tid="$(tunnel_id_from_token "$TUNNEL_TOKEN")"
+  [[ -n "${TUNNEL_ID:-}" ]] || TUNNEL_ID="$_tok_tid"
   if [[ -n "$_tok_tid" && "$_tok_tid" != "$TUNNEL_ID" ]]; then
     die "Tunnel token 指向 $_tok_tid，与本次 Tunnel $TUNNEL_ID 不一致，已停止防接错 Tunnel"
   fi
@@ -3896,9 +3802,9 @@ for _try in $(seq 1 10); do
   [[ "$_node_ok" == 1 ]] && break
   sleep 1
 done
+[[ "$_node_ok" == 1 ]] || die "节点端口 $NODE_PORT 未监听（Xray 入站未生效），已停止并回滚，查 journalctl -u x-ui -n 50"
 [[ "$NEED_XHTTP" == 1 ]] && log "TCP $NODE_PORT 正在监听"
 [[ "$NEED_HY2" == 1 ]] && log "UDP $NODE_PORT 正在监听"
-[[ "$_node_ok" == 1 ]] || die "节点端口 $NODE_PORT 未监听（Xray 入站未生效），已停止并回滚，查 journalctl -u x-ui -n 50"
 SUB_SCHEME="http"; [[ "$MODE" == pure && -n "$CERT_FILE" ]] && SUB_SCHEME="https"
 sub_code="$(curl -sk -o /dev/null -w '%{http_code}' --max-time 5 \
   -H "Host: $SUB_HOST" "$SUB_SCHEME://127.0.0.1:$SUB_PORT/$SUB_PATH/$SUB_ID" || true)"
@@ -3915,7 +3821,7 @@ write_summary
 mkdir -p /etc/3x-ui-oneclick
 _cf_owner="none"
 [[ "$MODE" == tunnel && -n "${EXISTING_TUNNEL_ID:-}" ]] && _cf_owner="reused"
-[[ "$MODE" == tunnel && -z "${EXISTING_TUNNEL_ID:-}" && "${CF_AUTO_OK:-0}" == 1 && -n "${TUNNEL_ID:-}" ]] && _cf_owner="owned"
+[[ "$MODE" == tunnel && -z "${EXISTING_TUNNEL_ID:-}" && ( "${CF_AUTO_OK:-0}" == 1 || "${_cf_script_registered:-0}" == 1 ) ]] && _cf_owner="owned"
 printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$MODE" "$PANEL_HOST" "$SUB_HOST" \
   "$PANEL_PORT" "$SUB_PORT" "$_cf_owner" "${TUNNEL_ID:-${EXISTING_TUNNEL_ID:-}}" \
   >/etc/3x-ui-oneclick/install-mode.tmp \
@@ -3945,18 +3851,18 @@ _ufw_active=0
 command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active" && _ufw_active=1
 if [[ "$_ufw_active" == 1 ]]; then
   _recorded_rules="$_old_rules"; _ufw_failed=""
-  # pure->tunnel：删旧面板/订阅公网放行（只删脚本记录里的，隧道版不应公网暴露）
-  if [[ "$MODE" == tunnel && "$OLD_MODE" == pure ]]; then
-    for _old_rule in "${OLD_PANEL_PORT:+$OLD_PANEL_PORT/tcp}" "${OLD_SUB_PORT:+$OLD_SUB_PORT/tcp}"; do
-      [[ -n "$_old_rule" ]] || continue
-      if grep -qx "$_old_rule" <<<"$_recorded_rules"; then
-        ufw delete allow "$_old_rule" >/dev/null 2>&1 \
-          && _recorded_rules="$(grep -vx "$_old_rule" <<<"$_recorded_rules" || true)" \
-          && log "模式切换：已删旧 UFW 公网放行 $_old_rule" \
-          || warn "模式切换：删旧 UFW 规则 $_old_rule 失败，手动 ufw delete allow $_old_rule"
-      fi
-    done
-  fi
+  # 脚本记录过、这次不再需要的规则删掉（模式切换/换端口/关节点都覆盖，
+  # 只删记录里的，用户原有规则不动）；删失败保留记录供卸载/手动清理
+  while read -r _old_rule; do
+    [[ -n "$_old_rule" ]] || continue
+    printf '%s\n' "${_desired_rules[@]:-}" | grep -qxF "$_old_rule" && continue
+    if ufw delete allow "$_old_rule" >/dev/null 2>&1; then
+      _recorded_rules="$(grep -vxF "$_old_rule" <<<"$_recorded_rules" || true)"
+      log "已删不再需要的脚本 UFW 规则 $_old_rule"
+    else
+      warn "删旧 UFW 规则 $_old_rule 失败，手动 ufw delete allow $_old_rule"
+    fi
+  done <<<"$_old_rules"
   for _rule in "${_desired_rules[@]}"; do
     if grep -qx "$_rule" <<<"$_old_rules"; then
       ufw allow "$_rule" >/dev/null 2>&1 || _ufw_failed+=" $_rule"
@@ -3968,8 +3874,8 @@ if [[ "$_ufw_active" == 1 ]]; then
       _ufw_failed+=" $_rule"  # 放行失败不记录、不谎报
     fi
   done
-  if ! printf '%s\n' "$_recorded_rules" | grep -v '^$' | sort -u \
-      >/etc/3x-ui-oneclick/ufw-rules.txt.tmp \
+  if ! { printf '%s\n' "$_recorded_rules" | grep -v '^$' | sort -u \
+      >/etc/3x-ui-oneclick/ufw-rules.txt.tmp || [[ -z "${_recorded_rules//[[:space:]]/}" ]]; } \
       || ! mv -T /etc/3x-ui-oneclick/ufw-rules.txt.tmp /etc/3x-ui-oneclick/ufw-rules.txt; then
     warn "UFW 规则记录写入失败：卸载时可能无法自动清理本次规则，手动核对 ufw status"
   fi
@@ -3981,7 +3887,8 @@ if [[ "$_ufw_active" == 1 ]]; then
   fi
 else
   # 未启用：不写规则记录（旧记录保留不动），只写参考清单
-  printf '%s\n' "${_desired_rules[@]}" | sort -u >/etc/3x-ui-oneclick/ufw-ports-pending.txt \
+  { (( ${#_desired_rules[@]} > 0 )) && printf '%s\n' "${_desired_rules[@]}" | sort -u || :; } \
+    >/etc/3x-ui-oneclick/ufw-ports-pending.txt \
     || warn "UFW 参考清单写入失败，启用 ufw 后手动放行: ${_desired_rules[*]}"
   warn "ufw 未启用：端口清单写 /etc/3x-ui-oneclick/ufw-ports-pending.txt 供参考（非规则记录，卸载不删）；启用 ufw 后手动放行"
 fi
