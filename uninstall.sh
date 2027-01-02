@@ -133,7 +133,12 @@ uninstall_xui() {
   else
     systemctl disable --now x-ui 2>/dev/null || true
   fi
-  rm -rf /usr/local/x-ui /etc/x-ui /usr/bin/x-ui || ufail "删除 x-ui 程序/配置目录"
+  rm -rf /usr/local/x-ui /etc/x-ui || ufail "删除 x-ui 程序/配置目录"
+  if [ -f /etc/3x-ui-oneclick/bin-backup/x-ui.orig ]; then
+    cp -a /etc/3x-ui-oneclick/bin-backup/x-ui.orig /usr/bin/x-ui && echo "已恢复安装前的 /usr/bin/x-ui" && rm -f /etc/3x-ui-oneclick/x-ui-bin.sha256 || ufail "恢复原 /usr/bin/x-ui"
+  else
+    rm -f /usr/bin/x-ui || ufail "删除 /usr/bin/x-ui"
+  fi
   # 恢复安装前原 unit 文件与状态（失败保留备份，见 restore_unit_orig）
   [[ "$_unit_ok" == 1 ]] && restore_unit_orig x-ui || true
   # Web UI 的 HTTPS 证书也在 /etc/ssl/node，Web UI 还在时保留证书
