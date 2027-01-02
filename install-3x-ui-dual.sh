@@ -64,7 +64,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.29.23"
+SCRIPT_VERSION="2.29.24"
 DRY_RUN=0
 SELF_TEST=0
 SELF_TEST_SCENARIOS=0
@@ -658,13 +658,20 @@ on_exit() {
   [[ -n "${TMPDIR_WORK:-}" && "$TMPDIR_WORK" == /tmp/tmp.* ]] && rm -rf "$TMPDIR_WORK"
   exit "$_rc"
 }
-# 回滚快照：manifest 记录路径存在性/权限，服务记录 enabled/active；restore 删除新产生文件
+# 回滚快照：manifest 记录路径存在性/类型/权限/属主属组，服务记录 enabled/active；
+# restore 删除新产生文件并恢复目录本身的 mode/uid/gid（不只恢复目录内文件）
 ROLLBACK_PATHS=(
   /usr/local/x-ui /usr/bin/x-ui /etc/x-ui
   /etc/systemd/system/x-ui.service /etc/systemd/system/cloudflared.service
   /etc/ssl/node /etc/cloudflared /etc/3x-ui-oneclick
   /root/3x-ui-dual-summary.txt /etc/apt/sources.list.d/cloudflared.list
   /usr/share/keyrings/cloudflare-main.gpg
+)
+# 仅记元数据的目录：脚本会 mkdir -p --mode 创建（如 keyrings），但目录内含
+# 其他程序文件，不能整目录快照/删除。manifest 记存在性+mode/uid/gid，
+# 回滚时存在过只恢复元数据、没存在过只 rmdir 空目录（非空保留并记失败）。
+ROLLBACK_DIR_META_PATHS=(
+  /usr/share/keyrings
 )
 # crontab 回滚合并：只撤销安装期间 acme cronjob 对 acme 行的增改，
 # 保留安装期间外部对其他行的增删改（整表覆盖会丢外部修改/复活外部已删行）。
@@ -724,7 +731,9 @@ install_acme_cronjob() {
 backup_xui_bin_takeover() {
   local _bin=/usr/bin/x-ui _bak_dir=/etc/3x-ui-oneclick/bin-backup
   [[ -e "$_bin" || -L "$_bin" ]] || return 0
-  if [[ -f "$_bin" && -f /etc/3x-ui-oneclick/x-ui-bin.sha256 ]]; then
+  # 符号链接（含悬空）永不按哈希判脚本所有：-f/hash 跟随目标，目标恰与记录一致
+  # 也不证明链接本身是脚本建的，必须备份链接本身
+  if [[ -f "$_bin" && ! -L "$_bin" && -f /etc/3x-ui-oneclick/x-ui-bin.sha256 ]]; then
     local _recorded _current
     _recorded="$(awk '{print $1}' /etc/3x-ui-oneclick/x-ui-bin.sha256 2>/dev/null)"
     _current="$(sha256sum "$_bin" 2>/dev/null | awk '{print $1}')"
@@ -738,10 +747,26 @@ backup_xui_bin_takeover() {
     log "原有 /usr/bin/x-ui 已持久备份到 $_bak_dir/x-ui.orig（卸载时恢复）"
   fi
 }
+# 原子安装 /usr/bin/x-ui：同目录临时普通文件写好后 rename 替换目标本身。
+# 原路径是符号链接（指向用户文件/悬空）时，cp/cat 重定向会跟随链接写穿目标，
+# rm -f 后再 cp 又依赖 rm 成功且有竞态窗口；rename 只换目录项，目标内容绝不动。
+install_xui_bin_atomic() { # $1=源 x-ui.sh $2=目标（默认 /usr/bin/x-ui，自检可传临时路径）
+  local _src="$1" _dest="${2:-/usr/bin/x-ui}" _dir _tmp
+  _dir="$(dirname "$_dest")"
+  _tmp="$(mktemp "$_dir/.x-ui.XXXXXX")" || die "建 /usr/bin/x-ui 临时文件失败，已停止覆盖"
+  if ! cp "$_src" "$_tmp" || ! chmod 755 "$_tmp"; then
+    rm -f "$_tmp"; die "写 /usr/bin/x-ui 临时文件失败，已停止覆盖（原命令未动）"
+  fi
+  if ! mv -f "$_tmp" "$_dest"; then
+    rm -f "$_tmp"; die "原子替换 /usr/bin/x-ui 失败（原命令未动）"
+  fi
+  [[ -f "$_dest" && ! -L "$_dest" && -x "$_dest" ]] \
+    || die "/usr/bin/x-ui 安装后校验失败（应为可执行普通文件）"
+}
 snapshot_rollback() {
   BACKUP_DIR="/root/3x-ui-backup-$(date +%Y%m%d%H%M%S)"
   mkdir -p "$BACKUP_DIR/snapshot"; chmod 700 "$BACKUP_DIR"
-  local i=0 path mode svc type
+  local i=0 path mode svc type uid gid
   # 四类回滚之文件类补全：geodata + 本节点 acme 证书目录（动态）
   local _paths=("${ROLLBACK_PATHS[@]}"
     /usr/local/x-ui/bin/geoip.dat /usr/local/x-ui/bin/geosite.dat
@@ -749,6 +774,22 @@ snapshot_rollback() {
   # ACME 整目录快照（账户配置+全局状态+证书），备份失败停止安装，不只记清单
   _paths+=(/root/.acme.sh)
   : >"$BACKUP_DIR/manifest.tsv"
+  # dirmeta 条目写在最前：restore 按 tac 逆序处理，元数据目录最后恢复
+  # （先删目录内本次新建文件，rmdir/元数据恢复才不被残留文件挡住）
+  for path in "${ROLLBACK_DIR_META_PATHS[@]}"; do
+    i=$((i+1))
+    if [[ -L "$path" ]]; then
+      printf '1\t-\t%s\t%s\tdirmeta-link\t-\t-\n' "$i" "$path" >>"$BACKUP_DIR/manifest.tsv"
+    elif [[ -d "$path" ]]; then
+      mode="$(stat -c %a "$path" 2>/dev/null || echo 755)"
+      uid="$(stat -c %u "$path" 2>/dev/null || echo -)"; gid="$(stat -c %g "$path" 2>/dev/null || echo -)"
+      printf '1\t%s\t%s\t%s\tdirmeta\t%s\t%s\n' "$mode" "$i" "$path" "$uid" "$gid" >>"$BACKUP_DIR/manifest.tsv"
+    elif [[ -e "$path" ]]; then
+      die "回滚快照失败: $path 存在但不是目录（停止安装，未改动系统）"
+    else
+      printf '0\t-\t%s\t%s\tdirmeta\t-\t-\n' "$i" "$path" >>"$BACKUP_DIR/manifest.tsv"
+    fi
+  done
   for path in "${_paths[@]}"; do
     i=$((i+1))
     if [[ -e "$path" || -L "$path" ]]; then
@@ -757,10 +798,11 @@ snapshot_rollback() {
       elif [[ -d "$path" ]]; then type=dir; mode="$(stat -c %a "$path" 2>/dev/null || echo 755)"
       elif [[ -f "$path" ]]; then type=file; mode="$(stat -c %a "$path" 2>/dev/null || echo 644)"
       else type=other; mode="$(stat -c %a "$path" 2>/dev/null || echo 644)"; fi
+      uid="$(stat -c %u "$path" 2>/dev/null || echo -)"; gid="$(stat -c %g "$path" 2>/dev/null || echo -)"
       cp -a "$path" "$BACKUP_DIR/snapshot/$i" || die "回滚快照备份失败: $path（停止安装，未改动系统）"
-      printf '1\t%s\t%s\t%s\t%s\n' "$mode" "$i" "$path" "$type" >>"$BACKUP_DIR/manifest.tsv"
+      printf '1\t%s\t%s\t%s\t%s\t%s\t%s\n' "$mode" "$i" "$path" "$type" "$uid" "$gid" >>"$BACKUP_DIR/manifest.tsv"
     else
-      printf '0\t-\t%s\t%s\t-\n' "$i" "$path" >>"$BACKUP_DIR/manifest.tsv"
+      printf '0\t-\t%s\t%s\t-\t-\t-\n' "$i" "$path" >>"$BACKUP_DIR/manifest.tsv"
     fi
   done
   : >"$BACKUP_DIR/services.tsv"
@@ -790,7 +832,7 @@ snapshot_rollback() {
   log "已有安装完整快照已备份到 $BACKUP_DIR（证书/WARP数据在DB与配置目录内，失败自动回滚）"
 }
 restore_rollback() {
-  local exists mode idx path type svc enabled active fragment _rule
+  local exists mode idx path type uid gid svc enabled active fragment _rule
   # 自检注入根目录：仅 SELF_TEST=1 时生效，普通安装忽略该环境变量，
   # 保证故障注入测试走真实 restore_rollback 又不碰真实 /etc
   local _root=""
@@ -821,17 +863,45 @@ restore_rollback() {
   for _svc in x-ui cloudflared; do
     systemctl is-active --quiet "$_svc" 2>/dev/null && rb_fail "回滚前停止服务 $_svc（仍在运行，文件恢复可能被占用）"
   done
-  while IFS=$'\t' read -r exists mode idx path type; do
+  while IFS=$'\t' read -r exists mode idx path type uid gid; do
     # 删除白名单：路径非空且只允许脚本自有范围，manifest 被污染也不扩散
     case "$path" in
       /usr/local/x-ui|/usr/local/x-ui/*|/usr/bin/x-ui|/etc/x-ui|/etc/x-ui/*|\
       /etc/systemd/system/x-ui.service|/etc/systemd/system/cloudflared.service|\
       /etc/ssl/node|/etc/ssl/node/*|/etc/cloudflared|/etc/cloudflared/*|\
       /etc/3x-ui-oneclick|/etc/3x-ui-oneclick/*|/root/3x-ui-dual-summary.txt|\
-      /etc/apt/sources.list.d/cloudflared.list|/usr/share/keyrings/cloudflare-main.gpg|/root/.acme.sh|/root/.acme.sh/*) ;;
+      /etc/apt/sources.list.d/cloudflared.list|/usr/share/keyrings|/usr/share/keyrings/cloudflare-main.gpg|/root/.acme.sh|/root/.acme.sh/*) ;;
       *) warn "回滚跳过白名单外路径: ${path:-<空>}"; continue ;;
     esac
     local _dest="$_root$path"
+    # 仅元数据目录：绝不 rm -rf（内含其他程序文件），只恢复 mode/uid/gid
+    # 或删除本次新建的空目录；旧 manifest 无此类型，不受影响
+    if [[ "${type:-}" == dirmeta || "${type:-}" == dirmeta-link ]]; then
+      if [[ "$exists" == 1 && "$type" == dirmeta ]]; then
+        if [[ -d "$_dest" && ! -L "$_dest" ]]; then
+          if [[ "${uid:-}" =~ ^[0-9]+$ && "${gid:-}" =~ ^[0-9]+$ ]]; then
+            chown "$uid:$gid" "$_dest" 2>/dev/null || rb_fail "恢复目录属主属组 $uid:$gid $path"
+          fi
+          chmod "$mode" "$_dest" 2>/dev/null || rb_fail "恢复目录权限 $mode $path"
+          [[ "$(stat -c %a "$_dest" 2>/dev/null)" == "$mode" ]] \
+            || rb_fail "目录权限复查 $path（期望 $mode，实际 $(stat -c %a "$_dest" 2>/dev/null || echo 未知)）"
+          if [[ "${uid:-}" =~ ^[0-9]+$ && "${gid:-}" =~ ^[0-9]+$ ]]; then
+            [[ "$(stat -c '%u:%g' "$_dest" 2>/dev/null)" == "$uid:$gid" ]] \
+              || rb_fail "目录属主属组复查 $path（期望 $uid:$gid，实际 $(stat -c '%u:%g' "$_dest" 2>/dev/null || echo 未知)）"
+          fi
+        else
+          rb_fail "恢复目录元数据 $path（当前不是普通目录，未强行改动）"
+        fi
+      elif [[ "$exists" == 1 ]]; then # dirmeta-link：链接本身未被脚本改，只复查
+        [[ -L "$_dest" ]] || rb_fail "目录 $path 原为符号链接，当前不是链接（未强行改动）"
+      elif [[ -d "$_dest" && ! -L "$_dest" ]]; then
+        rmdir "$_dest" 2>/dev/null \
+          || rb_fail "删除本次新建目录 $path（非空，保留不动）"
+      elif [[ -e "$_dest" || -L "$_dest" ]]; then
+        rb_fail "目录 $path 安装前不存在、当前为非目录，保留不动"
+      fi
+      continue
+    fi
     rm -rf "$_dest" || rb_fail "删除 $path"
     if [[ "$exists" == 1 ]]; then
       mkdir -p "$(dirname "$_dest")" || rb_fail "建目录 $(dirname "$path")"
@@ -843,7 +913,18 @@ restore_rollback() {
         if [[ "${type:-}" == link || -L "$_dest" ]]; then
           [[ -L "$_dest" ]] || rb_fail "恢复符号链接 $path（恢复结果不是链接）"
         else
+          # 目录/文件本身的属主属组+权限显式恢复并复查（cp -a 之外双保险；
+          # chown 在 chmod 前，chown 会清 setuid/setgid 位）
+          if [[ "${uid:-}" =~ ^[0-9]+$ && "${gid:-}" =~ ^[0-9]+$ ]]; then
+            chown "$uid:$gid" "$_dest" 2>/dev/null || rb_fail "恢复属主属组 $uid:$gid $path"
+          fi
           chmod "$mode" "$_dest" 2>/dev/null || rb_fail "恢复权限 $mode $path"
+          [[ "$(stat -c %a "$_dest" 2>/dev/null)" == "$mode" ]] \
+            || rb_fail "权限复查 $path（期望 $mode，实际 $(stat -c %a "$_dest" 2>/dev/null || echo 未知)）"
+          if [[ "${uid:-}" =~ ^[0-9]+$ && "${gid:-}" =~ ^[0-9]+$ ]]; then
+            [[ "$(stat -c '%u:%g' "$_dest" 2>/dev/null)" == "$uid:$gid" ]] \
+              || rb_fail "属主属组复查 $path（期望 $uid:$gid，实际 $(stat -c '%u:%g' "$_dest" 2>/dev/null || echo 未知)）"
+          fi
         fi
       else
         rb_fail "恢复文件 $path"
@@ -1028,9 +1109,16 @@ fi
 if [[ "$SELF_TEST_SCENARIOS" == 1 ]]; then
   # dry-run 场景矩阵：pure/tunnel × both/xhttp/hy2 × warp/direct 抽样，断言计划输出
   _scen_fail=0; _scen_pid=""; _scen_tmp=""
-  # 总超时：单场景 12s 之外再设整体上限（默认 90s），防整套测试无限拖
-  _scen_total="${SCEN_TOTAL_TIMEOUT:-90}"
+  _scen_pass=0; _scen_timeout_n=0; _scen_notrun=0
+  # 总预算按最坏耗时重算：6 场景 ×（单场景 12s + 强杀/清理宽限 5s）+ 收尾 10s
+  # = 112s。旧默认 90s 小于 6×17=102s，后排场景会被剩余预算截断成假失败/未运行。
+  _scen_count=6; _scen_per=12; _scen_overhead=5
+  _scen_budget=$(( _scen_count * (_scen_per + _scen_overhead) + 10 ))
+  _scen_total="${SCEN_TOTAL_TIMEOUT:-$_scen_budget}"
   [[ "$_scen_total" =~ ^[0-9]+$ ]] && (( _scen_total >= 1 )) || die "SCEN_TOTAL_TIMEOUT 应为正整数秒"
+  log "场景总预算 ${_scen_total}s（${_scen_count} 场景 ×（单场景 ${_scen_per}s + 清理宽限 ${_scen_overhead}s）+ 收尾 10s = ${_scen_budget}s）"
+  (( _scen_total >= _scen_budget )) \
+    || warn "SCEN_TOTAL_TIMEOUT=${_scen_total}s 小于最坏耗时预算 ${_scen_budget}s，后排场景可能被截断（记为未运行/超时，非场景本身失败）"
   _scen_deadline=$(( SECONDS + _scen_total ))
   _scen_cleanup() {
     if [[ -n "${_scen_pid:-}" ]]; then
@@ -1051,11 +1139,11 @@ if [[ "$SELF_TEST_SCENARIOS" == 1 ]]; then
     local _remain=$(( _scen_deadline - SECONDS ))
     if (( _remain <= 0 )); then
       warn "场景结果: $_name rc=124 耗时=0ms（总超时 ${_scen_total}s，未运行）"
-      rm -f "$_tmp_out"; _scen_tmp=""; _scen_fail=1; return
+      rm -f "$_tmp_out"; _scen_tmp=""; _scen_fail=1; _scen_notrun=$((_scen_notrun+1)); return
     fi
-    local _t=12; (( _remain < _t )) && _t="$_remain"
+    local _t="$_scen_per"; (( _remain < _t )) && _t="$_remain"
     # setsid 独立进程组：超时/中断时整组清理，不留子进程；轮询存活+总截止双保险
-    setsid timeout "${_t}s" env -i PATH="$PATH" HOME="${HOME:-/root}" \
+    setsid timeout -k 2 "${_t}s" env -i PATH="$PATH" HOME="${HOME:-/root}" \
       MODE="${_SCEN_MODE}" DOMAIN=example.com PANEL_SUB=mb SUB_SUB=sub NODE_SUB=node \
       PANEL_PORT=22222 SUB_PORT=22221 NODE_PORT=443 NODE_MODE="${_SCEN_NODE}" \
       WARP_MODE="${_SCEN_WARP}" ROUTING_MODE=full XUI_VERSION=latest \
@@ -1064,7 +1152,7 @@ if [[ "$SELF_TEST_SCENARIOS" == 1 ]]; then
     local _pid=$!; _scen_pid="$_pid"
     local _rc=0 _waited=0
     while kill -0 "$_pid" 2>/dev/null; do
-      if (( SECONDS >= _scen_deadline || _waited > (_t + 5) * 10 )); then
+      if (( SECONDS >= _scen_deadline || _waited > (_t + _scen_overhead) * 10 )); then
         warn "场景超时强杀进程组: $_name"
         kill -TERM -- "-$_pid" 2>/dev/null || true
         sleep 1; kill -KILL -- "-$_pid" 2>/dev/null || true
@@ -1084,6 +1172,7 @@ if [[ "$SELF_TEST_SCENARIOS" == 1 ]]; then
     _dur_ms=$(( $(_scen_now_ms) - _start_ms ))
     _out="$(cat "$_tmp_out")"
     if [[ $_rc -ne 0 ]]; then
+      [[ $_rc -eq 124 ]] && _scen_timeout_n=$((_scen_timeout_n+1))
       [[ $_rc -eq 124 ]] && warn "场景失败（超时 ${_t}s/总上限 ${_scen_total}s）: $_name" || warn "场景失败: $_name"
       warn "场景结果: $_name rc=$_rc 耗时=${_dur_ms}ms，失败输出尾部："
       tail -n 40 "$_tmp_out" | sed 's/^/    /' >&2
@@ -1099,6 +1188,7 @@ if [[ "$SELF_TEST_SCENARIOS" == 1 ]]; then
       tail -n 40 <<<"$_out" | sed 's/^/    /' >&2; _scen_fail=1; return
     fi
     grep -q 'dry-run' <<<"$_out" || { warn "场景失败（非 dry-run）: $_name rc=$_rc 耗时=${_dur_ms}ms"; _scen_fail=1; return; }
+    _scen_pass=$((_scen_pass+1))
     log "场景通过: $_name rc=$_rc 耗时=${_dur_ms}ms"
   }
   _SCEN_MODE=pure   _SCEN_NODE=both  _SCEN_WARP=warp-masque run_scenario "pure+both+warp" "模式 both"
@@ -1107,7 +1197,11 @@ if [[ "$SELF_TEST_SCENARIOS" == 1 ]]; then
   _SCEN_MODE=tunnel _SCEN_NODE=both  _SCEN_WARP=warp-masque run_scenario "tunnel+both+warp" "Tunnel 版"
   _SCEN_MODE=tunnel _SCEN_NODE=xhttp _SCEN_WARP=direct     run_scenario "tunnel+xhttp+direct" "模式 xhttp"
   _SCEN_MODE=tunnel _SCEN_NODE=hy2   _SCEN_WARP=direct     run_scenario "tunnel+hy2+direct" "模式 hy2"
-  [[ "$_scen_fail" == 0 ]] || die "self-test-scenarios 有场景失败"
+  # 收尾清理复查：无残留进程/临时文件（端口本矩阵不占用，无需查）
+  [[ -z "${_scen_pid:-}" && -z "${_scen_tmp:-}" ]] \
+    || { warn "场景收尾残留 pid=${_scen_pid:-无} tmp=${_scen_tmp:-无}"; _scen_fail=1; }
+  log "场景汇总：通过 $_scen_pass/$_scen_count，超时 $_scen_timeout_n，未运行 $_scen_notrun，总预算 ${_scen_total}s"
+  [[ "$_scen_fail" == 0 ]] || die "self-test-scenarios 有场景失败/超时/未运行（见汇总，区分场景失败与预算截断）"
   log "self-test-scenarios 通过：6 个 dry-run 场景计划均正确"
   warn "需真机验证（本矩阵不覆盖）：首次/重复安装、端口变更、关闭订阅、WARP/direct 切换实连、证书续期失败、卸载后重装"
   exit 0
@@ -1223,7 +1317,9 @@ if [[ "$SELF_TEST" == 1 ]]; then
   grep -q 'masked|masked-runtime' "$0" || die "self-test 失败：服务状态应补 masked/linked/not-found"
   grep -q '^api_post_reg()' "$0" || die "self-test 失败：WARP 注册应单次执行不重试"
   grep -q '^  _scen_cleanup()' "$0" || die "self-test 失败：场景测试应有 trap 清理"
-  grep -q 'timeout 12s' "$0" || die "self-test 失败：场景测试应有 timeout"
+  grep -q '_scen_per''=12' "$0" || die "self-test 失败：场景单场景超时应为 12s"
+  grep -qF '_scen_count * (_scen_per + _scen_overhead) + 10' "$0" \
+    || die "self-test 失败：场景总预算应按场景数×(单场景+宽限)+收尾重算"
   grep -q 'trap on_exit'' EXIT' "$0" || die "self-test 失败：回滚应挂 EXIT 统一入口（die 不触发 ERR）"
   grep -q 'ROLLBACK_DONE' "$0" || die "self-test 失败：回滚应防重复"
   grep -q 'RB_FAILURES' "$0" || die "self-test 失败：回滚应输出失败清单"
@@ -1336,6 +1432,94 @@ STUB
     || die "self-test 失败：回滚 chmod 了 symlink 目标（真实场景会改 /dev/null 权限）"
   rm -rf "$_rb_root" "$_rb_backup" "$_rb_bin"
   log "self-test masked unit 完整回滚路径通过：链接恢复且目标权限未改"
+  # x-ui 符号链接不写穿故障注入：原命令是指向用户文件的链接/悬空链接时，
+  # 原子安装只替换链接本身，目标内容绝不改变
+  declare -F install_xui_bin_atomic >/dev/null \
+    || die "self-test 失败：install_xui_bin_atomic 未定义"
+  _xb="$(mktemp -d)"
+  printf '#!/bin/sh\necho new-x-ui\n' >"$_xb/x-ui.sh"
+  printf 'user-original-do-not-touch\n' >"$_xb/user-file"
+  ln -s "$_xb/user-file" "$_xb/x-ui"
+  install_xui_bin_atomic "$_xb/x-ui.sh" "$_xb/x-ui"
+  [[ "$(cat "$_xb/user-file")" == "user-original-do-not-touch" ]] \
+    || die "self-test 失败：x-ui 符号链接目标被写穿覆盖"
+  [[ -f "$_xb/x-ui" && ! -L "$_xb/x-ui" && -x "$_xb/x-ui" ]] \
+    || die "self-test 失败：原子安装后 x-ui 应为可执行普通文件"
+  grep -q 'new-x-ui' "$_xb/x-ui" || die "self-test 失败：原子安装内容不对"
+  ln -s "$_xb/no-such-target" "$_xb/x-ui-dangling"
+  install_xui_bin_atomic "$_xb/x-ui.sh" "$_xb/x-ui-dangling"
+  [[ -f "$_xb/x-ui-dangling" && ! -L "$_xb/x-ui-dangling" && -x "$_xb/x-ui-dangling" ]] \
+    || die "self-test 失败：悬空链接原子安装后应为可执行普通文件"
+  [[ ! -e "$_xb/no-such-target" ]] \
+    || die "self-test 失败：悬空链接目标被创建（写穿）"
+  compgen -G "$_xb/.x-ui.*" >/dev/null \
+    && die "self-test 失败：原子安装残留临时文件"
+  rm -rf "$_xb"
+  log "self-test x-ui 符号链接/悬空链接原子安装通过：目标内容未改"
+  # 目录权限入 manifest 故障注入：目录本身 mode/uid/gid 恢复 + dirmeta 元数据目录
+  _dm_root="$(mktemp -d)"; _dm_backup="$(mktemp -d)"; _dm_bin="$(mktemp -d)"
+  mkdir -p "$_dm_root/etc/x-ui" "$_dm_root/usr/share/keyrings" "$_dm_backup/snapshot/2"
+  printf 'orig-db\n' >"$_dm_backup/snapshot/2/x-ui.db"; chmod 750 "$_dm_backup/snapshot/2"
+  printf 'other-keyring\n' >"$_dm_root/usr/share/keyrings/other.gpg"
+  printf 'new-db\n' >"$_dm_root/etc/x-ui/x-ui.db"; chmod 777 "$_dm_root/etc/x-ui"
+  chmod 777 "$_dm_root/usr/share/keyrings"
+  # manifest 顺序同 snapshot_rollback：dirmeta 在前（逆序恢复时最后），目录条目带 uid/gid
+  printf '1\t751\t1\t/usr/share/keyrings\tdirmeta\t%s\t%s\n' "$(id -u)" "$(id -g)" >"$_dm_backup/manifest.tsv"
+  printf '1\t750\t2\t/etc/x-ui\tdir\t%s\t%s\n' "$(id -u)" "$(id -g)" >>"$_dm_backup/manifest.tsv"
+  printf 'x-ui\tdisabled\tinactive\t\ncloudflared\tdisabled\tinactive\t\ncron\tdisabled\tinactive\t\n' >"$_dm_backup/services.tsv"
+  : >"$_dm_backup/ufw-before.txt"; : >"$_dm_backup/ufw-rules-before.txt"
+  : >"$_dm_backup/cloudflared-bak-before.txt"
+  : >"$_dm_backup/crontab-before.txt"; echo 0 >"$_dm_backup/crontab-existed"
+  : >"$_dm_backup/crontab-script-added.txt"; : >"$_dm_backup/crontab-script-removed.txt"
+  cat >"$_dm_bin/systemctl" <<'STUB'
+#!/usr/bin/env bash
+case "$1" in
+  is-enabled) echo disabled ;;
+  is-active) [[ "$2" == --quiet ]] && exit 1; echo inactive ;;
+  *) exit 0 ;;
+esac
+STUB
+  printf '#!/usr/bin/env bash\nexit 1\n' >"$_dm_bin/crontab"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$_dm_bin/ufw"
+  chmod +x "$_dm_bin/systemctl" "$_dm_bin/crontab" "$_dm_bin/ufw"
+  (
+    PATH="$_dm_bin:$PATH"; SELF_TEST=1
+    ROLLBACK_TEST_ROOT="$_dm_root"; BACKUP_DIR="$_dm_backup"
+    restore_rollback
+  ) >/dev/null 2>&1 || die "self-test 失败：目录 manifest 回滚应成功"
+  [[ "$(stat -c %a "$_dm_root/etc/x-ui")" == 750 ]] \
+    || die "self-test 失败：回滚应恢复目录本身权限 750（实际 $(stat -c %a "$_dm_root/etc/x-ui")）"
+  [[ "$(stat -c '%u:%g' "$_dm_root/etc/x-ui")" == "$(id -u):$(id -g)" ]] \
+    || die "self-test 失败：回滚应恢复目录属主属组"
+  [[ "$(cat "$_dm_root/etc/x-ui/x-ui.db")" == "orig-db" ]] \
+    || die "self-test 失败：回滚应恢复目录内文件"
+  [[ "$(stat -c %a "$_dm_root/usr/share/keyrings")" == 751 ]] \
+    || die "self-test 失败：dirmeta 应恢复目录权限 751（实际 $(stat -c %a "$_dm_root/usr/share/keyrings")）"
+  [[ "$(cat "$_dm_root/usr/share/keyrings/other.gpg")" == "other-keyring" ]] \
+    || die "self-test 失败：dirmeta 不应删除目录内其他程序文件"
+  # dirmeta 安装前不存在：空目录删除、非空保留并记失败（不 rm -rf）
+  printf '0\t-\t1\t/usr/share/keyrings\tdirmeta\t-\t-\n' >"$_dm_backup/manifest.tsv"
+  rm -f "$_dm_root/usr/share/keyrings/other.gpg"
+  (
+    PATH="$_dm_bin:$PATH"; SELF_TEST=1
+    ROLLBACK_TEST_ROOT="$_dm_root"; BACKUP_DIR="$_dm_backup"
+    restore_rollback
+  ) >/dev/null 2>&1 || die "self-test 失败：dirmeta 空目录回滚应成功"
+  [[ ! -e "$_dm_root/usr/share/keyrings" ]] \
+    || die "self-test 失败：dirmeta 应删除本次新建的空目录"
+  mkdir -p "$_dm_root/usr/share/keyrings"
+  printf 'keep\n' >"$_dm_root/usr/share/keyrings/other.gpg"
+  if (
+    PATH="$_dm_bin:$PATH"; SELF_TEST=1
+    ROLLBACK_TEST_ROOT="$_dm_root"; BACKUP_DIR="$_dm_backup"
+    restore_rollback
+  ) >/dev/null 2>&1; then
+    die "self-test 失败：dirmeta 非空目录回滚应记失败而非假成功"
+  fi
+  [[ "$(cat "$_dm_root/usr/share/keyrings/other.gpg")" == "keep" ]] \
+    || die "self-test 失败：dirmeta 非空目录内容不应被删"
+  rm -rf "$_dm_root" "$_dm_backup" "$_dm_bin"
+  log "self-test 目录 manifest 回滚通过：mode/uid/gid 恢复，dirmeta 不删他人文件"
   grep -q '/run/systemd/system' "$0" || die "self-test 失败：linked-runtime 应恢复到 /run"
   if grep -q 'rm -rf /root/3x-ui-back''up' "$0"; then
     die "self-test 失败：清理不应通配删备份目录"
@@ -2297,8 +2481,7 @@ chmod +x "$TMPDIR_WORK/x-ui/x-ui" \
 _sh="$(find "$TMPDIR_WORK" -maxdepth 3 -name 'x-ui.sh' | head -1)"
 if [[ -n "$_sh" ]]; then
   backup_xui_bin_takeover
-  rm -f /usr/bin/x-ui
-  chmod +x "$_sh"; cp "$_sh" /usr/bin/x-ui && chmod +x /usr/bin/x-ui
+  install_xui_bin_atomic "$_sh" /usr/bin/x-ui
   mkdir -p /etc/3x-ui-oneclick
   sha256sum /usr/bin/x-ui > /etc/3x-ui-oneclick/x-ui-bin.sha256 2>/dev/null \
     || warn "记录 /usr/bin/x-ui 所有权哈希失败：下次重装会按用户原有文件备份保护"
