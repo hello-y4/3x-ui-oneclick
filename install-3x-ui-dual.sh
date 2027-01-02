@@ -64,7 +64,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.29.24"
+SCRIPT_VERSION="2.29.25"
 DRY_RUN=0
 SELF_TEST=0
 SELF_TEST_SCENARIOS=0
@@ -728,24 +728,29 @@ install_acme_cronjob() {
 # /usr/bin/x-ui 原文件保护：非本脚本所有的同名命令覆盖前持久备份，
 # 卸载恢复靠此备份（卸载逻辑在 uninstall.sh，需读 bin-backup/x-ui.orig 恢复）。
 # 所有权判定：与上次安装记录的 sha256 一致才算本脚本所有，无记录一律按用户原有处理。
-backup_xui_bin_takeover() {
-  local _bin=/usr/bin/x-ui _bak_dir=/etc/3x-ui-oneclick/bin-backup
+backup_xui_bin_takeover() { # $1=命令路径 $2=备份目录 $3=哈希记录（默认生产路径，自检可注入）
+  local _bin="${1:-/usr/bin/x-ui}" _bak_dir="${2:-/etc/3x-ui-oneclick/bin-backup}"
+  local _hash_file="${3:-/etc/3x-ui-oneclick/x-ui-bin.sha256}"
   [[ -e "$_bin" || -L "$_bin" ]] || return 0
   # 符号链接（含悬空）永不按哈希判脚本所有：-f/hash 跟随目标，目标恰与记录一致
   # 也不证明链接本身是脚本建的，必须备份链接本身
-  if [[ -f "$_bin" && ! -L "$_bin" && -f /etc/3x-ui-oneclick/x-ui-bin.sha256 ]]; then
+  if [[ -f "$_bin" && ! -L "$_bin" && -f "$_hash_file" ]]; then
     local _recorded _current
-    _recorded="$(awk '{print $1}' /etc/3x-ui-oneclick/x-ui-bin.sha256 2>/dev/null)"
+    _recorded="$(awk '{print $1}' "$_hash_file" 2>/dev/null)"
     _current="$(sha256sum "$_bin" 2>/dev/null | awk '{print $1}')"
     [[ -n "$_recorded" && "$_recorded" == "$_current" ]] && return 0
   fi
+  # 已有首次备份、但当前命令非脚本所有：说明首次接管后用户又替换了该命令。
+  # 继续覆盖会丢掉这个新用户命令（备份里只有更早的原文件，卸载也恢复不回来），
+  # fail-closed 停止，要求人工确认后再处理。
+  if [[ -e "$_bak_dir/x-ui.orig" || -L "$_bak_dir/x-ui.orig" ]]; then
+    die "已有 $_bak_dir/x-ui.orig 备份，但当前 $_bin 不是本脚本安装的版本（可能已被用户替换）：为防覆盖丢失已停止；请人工确认，移走当前命令或删除旧备份后重跑"
+  fi
   mkdir -p "$_bak_dir" || die "建 /usr/bin/x-ui 备份目录失败，已停止覆盖"
   chmod 700 "$_bak_dir"
-  if [[ ! -e "$_bak_dir/x-ui.orig" && ! -L "$_bak_dir/x-ui.orig" ]]; then
-    cp -a "$_bin" "$_bak_dir/x-ui.orig" \
-      || die "原有 /usr/bin/x-ui 持久备份失败，已停止覆盖"
-    log "原有 /usr/bin/x-ui 已持久备份到 $_bak_dir/x-ui.orig（卸载时恢复）"
-  fi
+  cp -a "$_bin" "$_bak_dir/x-ui.orig" \
+    || die "原有 /usr/bin/x-ui 持久备份失败，已停止覆盖"
+  log "原有 /usr/bin/x-ui 已持久备份到 $_bak_dir/x-ui.orig（卸载时恢复）"
 }
 # 原子安装 /usr/bin/x-ui：同目录临时普通文件写好后 rename 替换目标本身。
 # 原路径是符号链接（指向用户文件/悬空）时，cp/cat 重定向会跟随链接写穿目标，
@@ -763,7 +768,22 @@ install_xui_bin_atomic() { # $1=源 x-ui.sh $2=目标（默认 /usr/bin/x-ui，�
   [[ -f "$_dest" && ! -L "$_dest" && -x "$_dest" ]] \
     || die "/usr/bin/x-ui 安装后校验失败（应为可执行普通文件）"
 }
+# 管理目录符号链接 fail-closed：配置/证书/程序目录若是链接，mkdir/cp/chmod/rm -rf
+# 会跟随到目标目录，manifest 只记链接本身、恢复不了目标目录元数据与内容，
+# 可能改动/删除用户目录。快照前（任何系统修改前）直接停止，要求人工处理：
+# 把链接换成真实目录（自行迁移内容）后重跑。$1=根前缀（自检注入，生产为空）
+assert_managed_dirs_not_symlink() {
+  local _root="${1:-}" _d
+  for _d in /usr/local/x-ui /etc/x-ui /etc/ssl/node /etc/cloudflared \
+            /etc/3x-ui-oneclick /etc/3x-ui-oneclick/bin-backup \
+            /etc/3x-ui-oneclick/unit-backup /root/.acme.sh /usr/share/keyrings; do
+    if [[ -L "$_root$_d" ]]; then
+      die "管理目录 $_d 是符号链接（指向 $(readlink "$_root$_d" 2>/dev/null || echo 未知)）：为防写穿/误删目标目录已停止安装，未改动系统；请人工换成真实目录后重跑"
+    fi
+  done
+}
 snapshot_rollback() {
+  assert_managed_dirs_not_symlink
   BACKUP_DIR="/root/3x-ui-backup-$(date +%Y%m%d%H%M%S)"
   mkdir -p "$BACKUP_DIR/snapshot"; chmod 700 "$BACKUP_DIR"
   local i=0 path mode svc type uid gid
@@ -1110,13 +1130,14 @@ if [[ "$SELF_TEST_SCENARIOS" == 1 ]]; then
   # dry-run 场景矩阵：pure/tunnel × both/xhttp/hy2 × warp/direct 抽样，断言计划输出
   _scen_fail=0; _scen_pid=""; _scen_tmp=""
   _scen_pass=0; _scen_timeout_n=0; _scen_notrun=0
-  # 总预算按最坏耗时重算：6 场景 ×（单场景 12s + 强杀/清理宽限 5s）+ 收尾 10s
-  # = 112s。旧默认 90s 小于 6×17=102s，后排场景会被剩余预算截断成假失败/未运行。
-  _scen_count=6; _scen_per=12; _scen_overhead=5
+  # 总预算按最坏耗时重算：6 场景 ×（单场景 12s + timeout -k 2 强杀宽限 2s
+  # + 轮询/进程组清理 5s）+ 收尾 10s = 124s。旧默认 90s/112s 都小于最坏耗时，
+  # 后排场景会被剩余预算截断成假失败/未运行。
+  _scen_count=6; _scen_per=12; _scen_kill_grace=2; _scen_overhead=7
   _scen_budget=$(( _scen_count * (_scen_per + _scen_overhead) + 10 ))
   _scen_total="${SCEN_TOTAL_TIMEOUT:-$_scen_budget}"
   [[ "$_scen_total" =~ ^[0-9]+$ ]] && (( _scen_total >= 1 )) || die "SCEN_TOTAL_TIMEOUT 应为正整数秒"
-  log "场景总预算 ${_scen_total}s（${_scen_count} 场景 ×（单场景 ${_scen_per}s + 清理宽限 ${_scen_overhead}s）+ 收尾 10s = ${_scen_budget}s）"
+  log "场景总预算 ${_scen_total}s（${_scen_count} 场景 ×（单场景 ${_scen_per}s + timeout -k ${_scen_kill_grace} 强杀宽限 + 清理宽限 ${_scen_overhead}s）+ 收尾 10s = ${_scen_budget}s）"
   (( _scen_total >= _scen_budget )) \
     || warn "SCEN_TOTAL_TIMEOUT=${_scen_total}s 小于最坏耗时预算 ${_scen_budget}s，后排场景可能被截断（记为未运行/超时，非场景本身失败）"
   _scen_deadline=$(( SECONDS + _scen_total ))
@@ -1137,13 +1158,15 @@ if [[ "$SELF_TEST_SCENARIOS" == 1 ]]; then
     _start_ms="$(_scen_now_ms)"
     local _tmp_out; _tmp_out="$(mktemp)"; _scen_tmp="$_tmp_out"
     local _remain=$(( _scen_deadline - SECONDS ))
-    if (( _remain <= 0 )); then
+    # 剩余预算必须容得下 timeout -k 强杀宽限，否则场景必然越过总截止
+    if (( _remain <= _scen_kill_grace )); then
       warn "场景结果: $_name rc=124 耗时=0ms（总超时 ${_scen_total}s，未运行）"
       rm -f "$_tmp_out"; _scen_tmp=""; _scen_fail=1; _scen_notrun=$((_scen_notrun+1)); return
     fi
-    local _t="$_scen_per"; (( _remain < _t )) && _t="$_remain"
+    local _t="$_scen_per"
+    (( _remain - _scen_kill_grace < _t )) && _t=$(( _remain - _scen_kill_grace ))
     # setsid 独立进程组：超时/中断时整组清理，不留子进程；轮询存活+总截止双保险
-    setsid timeout -k 2 "${_t}s" env -i PATH="$PATH" HOME="${HOME:-/root}" \
+    setsid timeout -k "$_scen_kill_grace" "${_t}s" env -i PATH="$PATH" HOME="${HOME:-/root}" \
       MODE="${_SCEN_MODE}" DOMAIN=example.com PANEL_SUB=mb SUB_SUB=sub NODE_SUB=node \
       PANEL_PORT=22222 SUB_PORT=22221 NODE_PORT=443 NODE_MODE="${_SCEN_NODE}" \
       WARP_MODE="${_SCEN_WARP}" ROUTING_MODE=full XUI_VERSION=latest \
@@ -1456,6 +1479,64 @@ STUB
     && die "self-test 失败：原子安装残留临时文件"
   rm -rf "$_xb"
   log "self-test x-ui 符号链接/悬空链接原子安装通过：目标内容未改"
+  # 已有 bin-backup 后用户再替换 x-ui：拒覆盖故障注入（首次备份后当前命令变用户命令）
+  _xb2="$(mktemp -d)"; mkdir -p "$_xb2/bin-backup"
+  printf 'user-v1\n' >"$_xb2/x-ui"
+  backup_xui_bin_takeover "$_xb2/x-ui" "$_xb2/bin-backup" "$_xb2/x-ui-bin.sha256"
+  [[ "$(cat "$_xb2/bin-backup/x-ui.orig")" == "user-v1" ]] \
+    || die "self-test 失败：首次接管应备份原 x-ui"
+  # 脚本安装后记录哈希：当前与记录一致时已有备份也放行
+  printf 'script-x-ui\n' >"$_xb2/x-ui"
+  sha256sum "$_xb2/x-ui" >"$_xb2/x-ui-bin.sha256"
+  backup_xui_bin_takeover "$_xb2/x-ui" "$_xb2/bin-backup" "$_xb2/x-ui-bin.sha256" \
+    || die "self-test 失败：脚本所有的 x-ui 重装应放行"
+  # 用户后来替换成自己的命令：必须 die 且内容/旧备份都不动
+  printf 'user-v2-do-not-overwrite\n' >"$_xb2/x-ui"
+  if ( backup_xui_bin_takeover "$_xb2/x-ui" "$_xb2/bin-backup" "$_xb2/x-ui-bin.sha256" ) >/dev/null 2>&1; then
+    die "self-test 失败：已有备份且当前 x-ui 为用户命令时应拒绝覆盖"
+  fi
+  [[ "$(cat "$_xb2/x-ui")" == "user-v2-do-not-overwrite" ]] \
+    || die "self-test 失败：拒绝覆盖后用户命令内容不应改变"
+  [[ "$(cat "$_xb2/bin-backup/x-ui.orig")" == "user-v1" ]] \
+    || die "self-test 失败：首次备份不应被后续命令覆盖"
+  # 当前是符号链接且已有备份：同样拒覆盖，链接目标不动
+  printf 'link-target\n' >"$_xb2/target"; rm -f "$_xb2/x-ui"; ln -s "$_xb2/target" "$_xb2/x-ui"
+  if ( backup_xui_bin_takeover "$_xb2/x-ui" "$_xb2/bin-backup" "$_xb2/x-ui-bin.sha256" ) >/dev/null 2>&1; then
+    die "self-test 失败：已有备份且当前 x-ui 为符号链接时应拒绝覆盖"
+  fi
+  [[ "$(cat "$_xb2/target")" == "link-target" && -L "$_xb2/x-ui" ]] \
+    || die "self-test 失败：符号链接及其目标不应被改动"
+  rm -rf "$_xb2"
+  log "self-test 已有 bin-backup 拒覆盖用户 x-ui 通过"
+  # 管理目录符号链接 fail-closed 故障注入：配置/证书/keyrings 目录为链接时停止，
+  # 目标目录内容不动；真实目录放行
+  declare -F assert_managed_dirs_not_symlink >/dev/null \
+    || die "self-test 失败：assert_managed_dirs_not_symlink 未定义"
+  _dl_root="$(mktemp -d)"; _dl_target="$(mktemp -d)"
+  printf 'keep\n' >"$_dl_target/keep.txt"
+  mkdir -p "$_dl_root/etc" "$_dl_root/usr/share" "$_dl_root/root"
+  ln -s "$_dl_target" "$_dl_root/etc/x-ui"
+  if ( assert_managed_dirs_not_symlink "$_dl_root" ) >/dev/null 2>&1; then
+    die "self-test 失败：/etc/x-ui 为符号链接时应 fail-closed"
+  fi
+  rm -f "$_dl_root/etc/x-ui"; mkdir -p "$_dl_root/etc/ssl"
+  ln -s "$_dl_target" "$_dl_root/etc/ssl/node"
+  if ( assert_managed_dirs_not_symlink "$_dl_root" ) >/dev/null 2>&1; then
+    die "self-test 失败：/etc/ssl/node 为符号链接时应 fail-closed"
+  fi
+  rm -f "$_dl_root/etc/ssl/node"
+  ln -s "$_dl_target" "$_dl_root/usr/share/keyrings"
+  if ( assert_managed_dirs_not_symlink "$_dl_root" ) >/dev/null 2>&1; then
+    die "self-test 失败：/usr/share/keyrings 为符号链接时应 fail-closed"
+  fi
+  rm -f "$_dl_root/usr/share/keyrings"
+  mkdir -p "$_dl_root/etc/x-ui" "$_dl_root/etc/ssl/node" "$_dl_root/usr/share/keyrings"
+  assert_managed_dirs_not_symlink "$_dl_root" \
+    || die "self-test 失败：真实管理目录应放行"
+  [[ "$(cat "$_dl_target/keep.txt")" == "keep" ]] \
+    || die "self-test 失败：目录链接目标内容不应被改动"
+  rm -rf "$_dl_root" "$_dl_target"
+  log "self-test 管理目录符号链接 fail-closed 通过"
   # 目录权限入 manifest 故障注入：目录本身 mode/uid/gid 恢复 + dirmeta 元数据目录
   _dm_root="$(mktemp -d)"; _dm_backup="$(mktemp -d)"; _dm_bin="$(mktemp -d)"
   mkdir -p "$_dm_root/etc/x-ui" "$_dm_root/usr/share/keyrings" "$_dm_backup/snapshot/2"
