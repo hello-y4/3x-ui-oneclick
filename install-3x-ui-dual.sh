@@ -64,7 +64,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.29.22"
+SCRIPT_VERSION="2.29.23"
 DRY_RUN=0
 SELF_TEST=0
 SELF_TEST_SCENARIOS=0
@@ -668,20 +668,55 @@ ROLLBACK_PATHS=(
 )
 # crontab 回滚合并：只撤销安装期间 acme cronjob 对 acme 行的增改，
 # 保留安装期间外部对其他行的增删改（整表覆盖会丢外部修改/复活外部已删行）。
-# $1=安装前 crontab 文件 $2=当前 crontab 文件；合并结果输出到 stdout。
+# $1=安装前 crontab 文件（保留参数兼容）$2=当前 crontab 文件；合并结果输出到 stdout。
 merge_crontab_rollback() {
-  # 注意不能用 NR==FNR 区分两文件：安装前表为空时当前表前几行也会 NR==FNR 被误吞
+  # $3=脚本 --install-cronjob 实际新增的 acme 行清单 $4=实际删掉/改掉的原 acme 行清单
+  # （install_acme_cronjob 在调用前后做多重集差分记录）。回滚只撤销清单内的
+  # 精确行（按条数）：安装期间外部新增的 acme 行不在清单里，必须保留——
+  # 尤其安装前表为空时不能把当前所有 acme 行都当脚本新增删掉。
+  # 无清单（cronjob 未跑/旧快照）时不删任何 acme 行（宁可留脚本行，不误删外部行）。
+  local _added="${3:-/dev/null}" _removed="${4:-/dev/null}"
+  [[ -f "$_added" ]] || _added=/dev/null
+  [[ -f "$_removed" ]] || _removed=/dev/null
   awk '
-    function is_acme(line) { return (line ~ /acme\.sh/ && line ~ /--cron/) }
-    FILENAME==ARGV[1] { if (is_acme($0)) before_acme[$0]++; next }
+    FILENAME==ARGV[1] { added[$0]++; next }
+    FILENAME==ARGV[2] { removed[$0]++; next }
     {
-      # 当前行：非 acme 行全保留（外部修改）；acme 行只保留安装前就有的（按条数）
-      if (!is_acme($0) || kept[$0] < before_acme[$0]) { print; kept[$0]++ }
+      if (dropped[$0] < added[$0]) { dropped[$0]++; next }
+      print; kept[$0]++
     }
     END {
-      # 安装前有、当前被改掉/删掉的 acme 行按缺失条数补回（恢复 acme 原状态）
-      for (line in before_acme) for (i = kept[line]; i < before_acme[line]; i++) print line
-    }' "$1" "$2"
+      # 脚本删掉/改掉的原 acme 行按缺失条数补回（外部已同行补回则不重复）
+      for (line in removed) for (i = kept[line]; i < removed[line]; i++) print line
+    }' "$_added" "$_removed" "$2"
+}
+# 记录 acme --install-cronjob 前后 acme 行的多重集差分（新增/删除），供回滚精确撤销
+record_acme_cron_diff() { # $1=调用前表 $2=调用后表
+  [[ -n "${BACKUP_DIR:-}" && -d "$BACKUP_DIR" ]] || return 0
+  awk '
+    function is_acme(line) { return (line ~ /acme\.sh/ && line ~ /--cron/) }
+    FILENAME==ARGV[1] { if (is_acme($0)) before[$0]++; next }
+    { if (is_acme($0) && ++seen[$0] > before[$0]) print }
+  ' "$1" "$2" >>"$BACKUP_DIR/crontab-script-added.txt" || return 1
+  awk '
+    function is_acme(line) { return (line ~ /acme\.sh/ && line ~ /--cron/) }
+    FILENAME==ARGV[1] { if (is_acme($0)) after[$0]++; next }
+    { if (is_acme($0) && ++seen[$0] > after[$0]) print }
+  ' "$2" "$1" >>"$BACKUP_DIR/crontab-script-removed.txt" || return 1
+}
+install_acme_cronjob() {
+  [[ -x /root/.acme.sh/acme.sh ]] || return 0
+  local _before _after _rc=0
+  _before="$(mktemp)"; _after="$(mktemp)"
+  crontab -l >"$_before" 2>/dev/null || : >"$_before"
+  /root/.acme.sh/acme.sh --install-cronjob >/dev/null 2>&1 || _rc=$?
+  crontab -l >"$_after" 2>/dev/null || : >"$_after"
+  if ! record_acme_cron_diff "$_before" "$_after"; then
+    warn "acme cron 变更记录失败：回滚时无法精确撤销脚本新增的 acme 行（外部 acme 行仍不会被删）"
+    [[ $_rc -eq 0 ]] && _rc=1
+  fi
+  rm -f "$_before" "$_after"
+  return "$_rc"
 }
 # /usr/bin/x-ui 原文件保护：非本脚本所有的同名命令覆盖前持久备份，
 # 卸载恢复靠此备份（卸载逻辑在 uninstall.sh，需读 bin-backup/x-ui.orig 恢复）。
@@ -706,7 +741,7 @@ backup_xui_bin_takeover() {
 snapshot_rollback() {
   BACKUP_DIR="/root/3x-ui-backup-$(date +%Y%m%d%H%M%S)"
   mkdir -p "$BACKUP_DIR/snapshot"; chmod 700 "$BACKUP_DIR"
-  local i=0 path mode svc
+  local i=0 path mode svc type
   # 四类回滚之文件类补全：geodata + 本节点 acme 证书目录（动态）
   local _paths=("${ROLLBACK_PATHS[@]}"
     /usr/local/x-ui/bin/geoip.dat /usr/local/x-ui/bin/geosite.dat
@@ -717,11 +752,15 @@ snapshot_rollback() {
   for path in "${_paths[@]}"; do
     i=$((i+1))
     if [[ -e "$path" || -L "$path" ]]; then
-      mode="$(stat -c %a "$path" 2>/dev/null || echo 644)"
+      # 记录类型：symlink（masked unit -> /dev/null）恢复时绝不能 chmod（跟随改目标）
+      if [[ -L "$path" ]]; then type=link; mode=-
+      elif [[ -d "$path" ]]; then type=dir; mode="$(stat -c %a "$path" 2>/dev/null || echo 755)"
+      elif [[ -f "$path" ]]; then type=file; mode="$(stat -c %a "$path" 2>/dev/null || echo 644)"
+      else type=other; mode="$(stat -c %a "$path" 2>/dev/null || echo 644)"; fi
       cp -a "$path" "$BACKUP_DIR/snapshot/$i" || die "回滚快照备份失败: $path（停止安装，未改动系统）"
-      printf '1\t%s\t%s\t%s\n' "$mode" "$i" "$path" >>"$BACKUP_DIR/manifest.tsv"
+      printf '1\t%s\t%s\t%s\t%s\n' "$mode" "$i" "$path" "$type" >>"$BACKUP_DIR/manifest.tsv"
     else
-      printf '0\t-\t%s\t%s\n' "$i" "$path" >>"$BACKUP_DIR/manifest.tsv"
+      printf '0\t-\t%s\t%s\t-\n' "$i" "$path" >>"$BACKUP_DIR/manifest.tsv"
     fi
   done
   : >"$BACKUP_DIR/services.tsv"
@@ -746,25 +785,30 @@ snapshot_rollback() {
   compgen -G '/etc/apt/sources.list.d/cloudflared.list.bak-*' >"$BACKUP_DIR/cloudflared-bak-before.txt" || : >"$BACKUP_DIR/cloudflared-bak-before.txt"
   if crontab -l >"$BACKUP_DIR/crontab-before.txt" 2>/dev/null; then echo 1 >"$BACKUP_DIR/crontab-existed"
   else : >"$BACKUP_DIR/crontab-before.txt"; echo 0 >"$BACKUP_DIR/crontab-existed"; fi
+  : >"$BACKUP_DIR/crontab-script-added.txt"; : >"$BACKUP_DIR/crontab-script-removed.txt"
   touch "$BACKUP_DIR/.rollback-ready"
   log "已有安装完整快照已备份到 $BACKUP_DIR（证书/WARP数据在DB与配置目录内，失败自动回滚）"
 }
 restore_rollback() {
-  local exists mode idx path svc enabled active fragment _rule
+  local exists mode idx path type svc enabled active fragment _rule
+  # 自检注入根目录：仅 SELF_TEST=1 时生效，普通安装忽略该环境变量，
+  # 保证故障注入测试走真实 restore_rollback 又不碰真实 /etc
+  local _root=""
+  [[ "${SELF_TEST:-0}" == 1 && -n "${ROLLBACK_TEST_ROOT:-}" ]] && _root="$ROLLBACK_TEST_ROOT"
   local -a RB_FAILURES=()
   rb_fail() { RB_FAILURES+=("$1"); warn "回滚失败: $1"; }
   rb_run() { local _desc="$1"; shift; "$@" >/dev/null 2>&1 || rb_fail "$_desc"; }
   # WARP pending 是远端已注册设备的中间状态，不随配置目录回滚删除（否则成孤儿设备）
   local _pending_keep=""
-  if [[ -f /etc/3x-ui-oneclick/warp-reg-pending.json ]]; then
-    if cp -a /etc/3x-ui-oneclick/warp-reg-pending.json "$BACKUP_DIR/warp-reg-pending.keep" 2>/dev/null; then
+  if [[ -f "$_root"/etc/3x-ui-oneclick/warp-reg-pending.json ]]; then
+    if cp -a "$_root"/etc/3x-ui-oneclick/warp-reg-pending.json "$BACKUP_DIR/warp-reg-pending.keep" 2>/dev/null; then
       chmod 600 "$BACKUP_DIR/warp-reg-pending.keep"; _pending_keep=1
     else
       rb_fail "保存 WARP pending 中间状态"
     fi
   fi
   # 防火墙类：先把本次规则清单存独立文件（manifest 恢复会删/还原 ufw-rules.txt，顺序不能反）
-  cp -a /etc/3x-ui-oneclick/ufw-rules.txt "$BACKUP_DIR/ufw-rules-this-run.txt" 2>/dev/null || : >"$BACKUP_DIR/ufw-rules-this-run.txt"
+  cp -a "$_root/etc/3x-ui-oneclick/ufw-rules.txt" "$BACKUP_DIR/ufw-rules-this-run.txt" 2>/dev/null || : >"$BACKUP_DIR/ufw-rules-this-run.txt"
   if command -v ufw >/dev/null && [[ -s "$BACKUP_DIR/ufw-rules-this-run.txt" ]]; then
     while read -r _rule; do
       [[ -n "$_rule" ]] || continue
@@ -777,7 +821,7 @@ restore_rollback() {
   for _svc in x-ui cloudflared; do
     systemctl is-active --quiet "$_svc" 2>/dev/null && rb_fail "回滚前停止服务 $_svc（仍在运行，文件恢复可能被占用）"
   done
-  while IFS=$'\t' read -r exists mode idx path; do
+  while IFS=$'\t' read -r exists mode idx path type; do
     # 删除白名单：路径非空且只允许脚本自有范围，manifest 被污染也不扩散
     case "$path" in
       /usr/local/x-ui|/usr/local/x-ui/*|/usr/bin/x-ui|/etc/x-ui|/etc/x-ui/*|\
@@ -787,17 +831,22 @@ restore_rollback() {
       /etc/apt/sources.list.d/cloudflared.list|/usr/share/keyrings/cloudflare-main.gpg|/root/.acme.sh|/root/.acme.sh/*) ;;
       *) warn "回滚跳过白名单外路径: ${path:-<空>}"; continue ;;
     esac
-    rm -rf "$path" || rb_fail "删除 $path"
+    local _dest="$_root$path"
+    rm -rf "$_dest" || rb_fail "删除 $path"
     if [[ "$exists" == 1 ]]; then
-      mkdir -p "$(dirname "$path")" || rb_fail "建目录 $(dirname "$path")"
+      mkdir -p "$(dirname "$_dest")" || rb_fail "建目录 $(dirname "$path")"
       if [[ ! -e "$BACKUP_DIR/snapshot/$idx" && ! -L "$BACKUP_DIR/snapshot/$idx" ]]; then
         rb_fail "备份缺失 $BACKUP_DIR/snapshot/$idx（原 $path 未恢复）"
-      else
-        cp -a "$BACKUP_DIR/snapshot/$idx" "$path" || rb_fail "恢复文件 $path"
-        # 符号链接（masked unit -> /dev/null 等）不 chmod：会跟随改目标文件权限，cp -a 已保留链接本身
-        if [[ ! -L "$path" ]]; then
-          chmod "$mode" "$path" 2>/dev/null || rb_fail "恢复权限 $mode $path"
+      elif cp -a "$BACKUP_DIR/snapshot/$idx" "$_dest"; then
+        # symlink（masked unit -> /dev/null）绝不 chmod：chmod 跟随链接会改目标
+        # （/dev/null）权限。按快照类型判断，恢复结果是链接也跳过（双保险）
+        if [[ "${type:-}" == link || -L "$_dest" ]]; then
+          [[ -L "$_dest" ]] || rb_fail "恢复符号链接 $path（恢复结果不是链接）"
+        else
+          chmod "$mode" "$_dest" 2>/dev/null || rb_fail "恢复权限 $mode $path"
         fi
+      else
+        rb_fail "恢复文件 $path"
       fi
     fi
   done < <(tac "$BACKUP_DIR/manifest.tsv")
@@ -817,15 +866,15 @@ restore_rollback() {
           || rb_fail "恢复 $enabled $svc（当前 $(systemctl is-enabled "$svc" 2>/dev/null || echo 未知)）" ;;
       linked|linked-runtime)
         # linked 持久链接在 /etc，linked-runtime 运行时链接在 /run，位置不能混
-        local _link_dir=/etc/systemd/system
-        [[ "$enabled" == linked-runtime ]] && _link_dir=/run/systemd/system
+        local _link_dir="$_root/etc/systemd/system"
+        [[ "$enabled" == linked-runtime ]] && _link_dir="$_root/run/systemd/system"
         if [[ -n "${fragment:-}" && -f "$fragment" && "$fragment" != "$_link_dir/$svc.service" ]]; then
           rb_run "重建链接 $_link_dir/$svc.service -> $fragment" ln -sf "$fragment" "$_link_dir/$svc.service"
         else
           rb_fail "服务 $svc 原为 $enabled 但 FragmentPath 不可用（${fragment:-空}），链接未恢复"
         fi ;;
       not-found) systemctl stop "$svc" >/dev/null 2>&1 || true; systemctl disable "$svc" >/dev/null 2>&1 || true
-        rb_run "删残留 wants 链接 $svc" rm -f "/etc/systemd/system/multi-user.target.wants/$svc.service" ;;
+        rb_run "删残留 wants 链接 $svc" rm -f "$_root/etc/systemd/system/multi-user.target.wants/$svc.service" ;;
       disabled) rb_run "disable $svc" systemctl disable "$svc" ;;
       *) rb_fail "服务 $svc 原状态 $enabled 无完整恢复策略（static/indirect/generated/transient，未强行改动）" ;;
     esac
@@ -844,7 +893,7 @@ restore_rollback() {
   done <"$BACKUP_DIR/services.tsv"
   # 外部修改恢复：删本次新建的 cloudflared 源 .bak（既有不动）、恢复 root crontab
   local _bak
-  for _bak in /etc/apt/sources.list.d/cloudflared.list.bak-*; do
+  for _bak in "$_root"/etc/apt/sources.list.d/cloudflared.list.bak-*; do
     [[ -e "$_bak" ]] || continue
     grep -qxF "$_bak" "$BACKUP_DIR/cloudflared-bak-before.txt" 2>/dev/null && continue
     rm -f "$_bak" || rb_fail "删除本次 cloudflared 源备份 $_bak"
@@ -852,7 +901,8 @@ restore_rollback() {
   # crontab 合并回滚：不整表覆盖，只撤销 acme 行的增改，保留安装期间外部修改
   local _cron_now="$BACKUP_DIR/crontab-now.txt" _cron_merged="$BACKUP_DIR/crontab-merged.txt"
   if crontab -l >"$_cron_now" 2>/dev/null; then
-    if merge_crontab_rollback "$BACKUP_DIR/crontab-before.txt" "$_cron_now" >"$_cron_merged"; then
+    if merge_crontab_rollback "$BACKUP_DIR/crontab-before.txt" "$_cron_now" \
+        "$BACKUP_DIR/crontab-script-added.txt" "$BACKUP_DIR/crontab-script-removed.txt" >"$_cron_merged"; then
       if [[ -s "$_cron_merged" ]]; then
         crontab "$_cron_merged" 2>/dev/null || rb_fail "合并恢复 root crontab"
       else
@@ -863,17 +913,17 @@ restore_rollback() {
       rb_fail "合并 root crontab（保留当前表未改动，快照在 $BACKUP_DIR）"
     fi
   elif [[ "$(cat "$BACKUP_DIR/crontab-existed" 2>/dev/null)" == 1 ]]; then
-    # 当前无 crontab（安装期间被外部删除？）：只补回安装前的 acme 行，不复活其他行
-    grep -E 'acme\.sh.*--cron' "$BACKUP_DIR/crontab-before.txt" >"$_cron_merged" || true
+    # 当前无 crontab（安装期间被外部删除？）：只补回脚本删掉的 acme 行，不复活其他行
+    cat "$BACKUP_DIR/crontab-script-removed.txt" >"$_cron_merged" 2>/dev/null || : >"$_cron_merged"
     if [[ -s "$_cron_merged" ]]; then
       crontab "$_cron_merged" 2>/dev/null || rb_fail "补回 acme cron 行"
     fi
   fi
   if [[ -n "$_pending_keep" ]]; then
-    mkdir -p /etc/3x-ui-oneclick 2>/dev/null || true
-    if cp -a "$BACKUP_DIR/warp-reg-pending.keep" /etc/3x-ui-oneclick/warp-reg-pending.json 2>/dev/null; then
-      chmod 600 /etc/3x-ui-oneclick/warp-reg-pending.json
-      warn "WARP 注册中间状态已保留 /etc/3x-ui-oneclick/warp-reg-pending.json（下次重跑复用，不重复注册）"
+    mkdir -p "$_root/etc/3x-ui-oneclick" 2>/dev/null || true
+    if cp -a "$BACKUP_DIR/warp-reg-pending.keep" "$_root"/etc/3x-ui-oneclick/warp-reg-pending.json 2>/dev/null; then
+      chmod 600 "$_root"/etc/3x-ui-oneclick/warp-reg-pending.json
+      warn "WARP 注册中间状态已保留 "$_root"/etc/3x-ui-oneclick/warp-reg-pending.json（下次重跑复用，不重复注册）"
     else
       rb_fail "恢复 WARP pending 到 /etc/3x-ui-oneclick（副本在 $BACKUP_DIR/warp-reg-pending.keep）"
     fi
@@ -992,13 +1042,16 @@ if [[ "$SELF_TEST_SCENARIOS" == 1 ]]; then
   }
   trap '_scen_cleanup; exit 130' INT TERM
   trap '_scen_cleanup' EXIT
-  run_scenario() { # $1=名称 $2=期望子串
+  _scen_now_ms() { date +%s%3N 2>/dev/null || echo $(( SECONDS * 1000 )); }
+  run_scenario() { # $1=名称 $2=期望子串；独立进程组运行，逐个记录耗时/退出码，失败打印输出尾部
     local _name="$1" _expect="$2"
-    local _out
+    local _out _start_ms _dur_ms
+    _start_ms="$(_scen_now_ms)"
     local _tmp_out; _tmp_out="$(mktemp)"; _scen_tmp="$_tmp_out"
     local _remain=$(( _scen_deadline - SECONDS ))
     if (( _remain <= 0 )); then
-      warn "场景失败（总超时 ${_scen_total}s）: $_name"; rm -f "$_tmp_out"; _scen_tmp=""; _scen_fail=1; return
+      warn "场景结果: $_name rc=124 耗时=0ms（总超时 ${_scen_total}s，未运行）"
+      rm -f "$_tmp_out"; _scen_tmp=""; _scen_fail=1; return
     fi
     local _t=12; (( _remain < _t )) && _t="$_remain"
     # setsid 独立进程组：超时/中断时整组清理，不留子进程；轮询存活+总截止双保险
@@ -1011,34 +1064,42 @@ if [[ "$SELF_TEST_SCENARIOS" == 1 ]]; then
     local _pid=$!; _scen_pid="$_pid"
     local _rc=0 _waited=0
     while kill -0 "$_pid" 2>/dev/null; do
-      if (( SECONDS >= _scen_deadline || _waited > _t + 5 )); then
+      if (( SECONDS >= _scen_deadline || _waited > (_t + 5) * 10 )); then
         warn "场景超时强杀进程组: $_name"
         kill -TERM -- "-$_pid" 2>/dev/null || true
         sleep 1; kill -KILL -- "-$_pid" 2>/dev/null || true
         _rc=124; break
       fi
-      sleep 1; _waited=$((_waited+1))
+      sleep 0.1; _waited=$((_waited+1))
     done
     if [[ $_rc -eq 0 ]]; then wait "$_pid" || _rc=$?; else wait "$_pid" 2>/dev/null || true; fi
-    # 存活复查：wait 后进程必须已消失，残留即失败并强杀
-    if kill -0 "$_pid" 2>/dev/null; then
+    # 存活复查：wait 后进程组必须已消失（子进程可能比组长活得久），残留即失败并强杀
+    if kill -0 -- "-$_pid" 2>/dev/null; then
+      kill -TERM -- "-$_pid" 2>/dev/null || true; sleep 1
       kill -KILL -- "-$_pid" 2>/dev/null || true
-      warn "场景失败（进程残留 pid=$_pid）: $_name"; _scen_fail=1
+      warn "场景失败（进程组残留 pgid=$_pid，已强杀）: $_name"; _scen_fail=1
+      [[ $_rc -eq 0 ]] && _rc=1
     fi
     _scen_pid=""
+    _dur_ms=$(( $(_scen_now_ms) - _start_ms ))
+    _out="$(cat "$_tmp_out")"
     if [[ $_rc -ne 0 ]]; then
-      [[ $_rc -eq 124 ]] && warn "场景失败（超时 ${_t}s/总上限 ${_scen_total}s）: $_name" || warn "场景失败（退出码 $_rc）: $_name"
-      rm -f "$_tmp_out"; _scen_fail=1; return
+      [[ $_rc -eq 124 ]] && warn "场景失败（超时 ${_t}s/总上限 ${_scen_total}s）: $_name" || warn "场景失败: $_name"
+      warn "场景结果: $_name rc=$_rc 耗时=${_dur_ms}ms，失败输出尾部："
+      tail -n 40 "$_tmp_out" | sed 's/^/    /' >&2
+      rm -f "$_tmp_out"; _scen_tmp=""; _scen_fail=1; return
     fi
-    _out="$(cat "$_tmp_out")"; rm -f "$_tmp_out"; _scen_tmp=""
+    rm -f "$_tmp_out"; _scen_tmp=""
     if grep -q '\[x\]' <<<"$_out"; then
-      warn "场景失败（输出含错误标记）: $_name"; _scen_fail=1; return
+      warn "场景失败（输出含错误标记）: $_name rc=$_rc 耗时=${_dur_ms}ms"
+      tail -n 40 <<<"$_out" | sed 's/^/    /' >&2; _scen_fail=1; return
     fi
     if ! grep -qF "$_expect" <<<"$_out"; then
-      warn "场景失败（计划缺「$_expect」）: $_name"; _scen_fail=1; return
+      warn "场景失败（计划缺「$_expect」）: $_name rc=$_rc 耗时=${_dur_ms}ms"
+      tail -n 40 <<<"$_out" | sed 's/^/    /' >&2; _scen_fail=1; return
     fi
-    grep -q 'dry-run' <<<"$_out" || { warn "场景失败（非 dry-run）: $_name"; _scen_fail=1; return; }
-    log "场景通过: $_name"
+    grep -q 'dry-run' <<<"$_out" || { warn "场景失败（非 dry-run）: $_name rc=$_rc 耗时=${_dur_ms}ms"; _scen_fail=1; return; }
+    log "场景通过: $_name rc=$_rc 耗时=${_dur_ms}ms"
   }
   _SCEN_MODE=pure   _SCEN_NODE=both  _SCEN_WARP=warp-masque run_scenario "pure+both+warp" "模式 both"
   _SCEN_MODE=pure   _SCEN_NODE=xhttp _SCEN_WARP=direct     run_scenario "pure+xhttp+direct" "VPS 直连"
@@ -1174,38 +1235,107 @@ if [[ "$SELF_TEST" == 1 ]]; then
   grep -q '^merge_crontab_rollback()' "$0" || die "self-test 失败：crontab 回滚应合并而非整表覆盖"
   grep -q '^backup_xui_bin_takeover()' "$0" || die "self-test 失败：/usr/bin/x-ui 应有原文件保护"
   grep -q 'systemctl cat x-ui.service' "$0" || die "self-test 失败：续期回调应只重启存在的服务"
-  # crontab 合并行为测试：外部新增行保留、外部删行不复活、安装新增 acme 行撤销、原 acme 行恢复
-  _cron_b="$(mktemp)"; _cron_n="$(mktemp)"
-  printf '%s\n' '0 1 * * * /usr/bin/keep' '0 2 * * * /usr/bin/deleted-externally' \
-    '30 0 * * * "/root/.acme.sh"/acme.sh --cron --home "/root/.acme.sh"' >"$_cron_b"
-  printf '%s\n' '0 1 * * * /usr/bin/keep' '0 3 * * * /usr/bin/added-externally' \
-    '15 0 * * * "/root/.acme.sh"/acme.sh --cron --home "/root/.acme.sh"' >"$_cron_n"
-  _cron_out="$(merge_crontab_rollback "$_cron_b" "$_cron_n")"
-  # 空安装前表：当前行不能被 NR==FNR 误吞，acme 新行应撤销、外部行保留
-  : >"$_cron_b"
-  printf '%s\n' '0 1 * * * /usr/bin/keep' '15 0 * * * "/root/.acme.sh"/acme.sh --cron --home "/root/.acme.sh"' >"$_cron_n"
-  _cron_empty_out="$(merge_crontab_rollback "$_cron_b" "$_cron_n")"
-  grep -qxF '0 1 * * * /usr/bin/keep' <<<"$_cron_empty_out" \
-    || die "self-test 失败：空 crontab 合并不应吞当前行"
-  grep -q 'acme' <<<"$_cron_empty_out" \
-    && die "self-test 失败：空 crontab 合并应撤销安装新增 acme 行"
-  # 当前表为空：原 acme 行补回、非 acme 不复活
-  printf '%s\n' '0 1 * * * /usr/bin/keep' '30 0 * * * "/root/.acme.sh"/acme.sh --cron --home "/root/.acme.sh"' >"$_cron_b"
-  : >"$_cron_n"
-  _cron_empty_out="$(merge_crontab_rollback "$_cron_b" "$_cron_n")"
-  grep -q 'acme.sh --cron' <<<"$_cron_empty_out" \
-    || die "self-test 失败：当前表为空应补回原 acme 行"
-  grep -q '/usr/bin/keep' <<<"$_cron_empty_out" \
-    && die "self-test 失败：当前表为空不应复活非 acme 行"
-  rm -f "$_cron_b" "$_cron_n"
+  # crontab 合并行为测试：只撤销脚本记录的新增 acme 行，外部行（含外部 acme）全保留
+  _cron_b="$(mktemp)"; _cron_n="$(mktemp)"; _cron_add="$(mktemp)"; _cron_del="$(mktemp)"
+  _acme_old='30 0 * * * "/root/.acme.sh"/acme.sh --cron --home "/root/.acme.sh"'
+  _acme_new='15 0 * * * "/root/.acme.sh"/acme.sh --cron --home "/root/.acme.sh"'
+  _acme_ext='45 3 * * * /opt/other/acme.sh --cron --home /opt/other'
+  printf '%s\n' '0 1 * * * /usr/bin/keep' '0 2 * * * /usr/bin/deleted-externally' "$_acme_old" >"$_cron_b"
+  printf '%s\n' '0 1 * * * /usr/bin/keep' '0 3 * * * /usr/bin/added-externally' "$_acme_new" "$_acme_ext" >"$_cron_n"
+  printf '%s\n' "$_acme_new" >"$_cron_add"; printf '%s\n' "$_acme_old" >"$_cron_del"
+  _cron_out="$(merge_crontab_rollback "$_cron_b" "$_cron_n" "$_cron_add" "$_cron_del")"
   grep -qxF '0 3 * * * /usr/bin/added-externally' <<<"$_cron_out" \
     || die "self-test 失败：crontab 合并应保留外部新增行"
+  grep -qxF "$_acme_ext" <<<"$_cron_out" \
+    || die "self-test 失败：crontab 合并应保留外部新增 acme 行"
   grep -q 'deleted-externally' <<<"$_cron_out" \
     && die "self-test 失败：crontab 合并不应复活外部已删行"
-  grep -qxF '30 0 * * * "/root/.acme.sh"/acme.sh --cron --home "/root/.acme.sh"' <<<"$_cron_out" \
-    || die "self-test 失败：crontab 合并应恢复原 acme 行"
-  grep -q '^15 0' <<<"$_cron_out" \
-    && die "self-test 失败：crontab 合并应撤销安装改动的 acme 行"
+  grep -qxF "$_acme_old" <<<"$_cron_out" \
+    || die "self-test 失败：crontab 合并应恢复脚本删掉的原 acme 行"
+  grep -qxF "$_acme_new" <<<"$_cron_out" \
+    && die "self-test 失败：crontab 合并应撤销脚本新增 acme 行"
+  # 空安装前表 + 安装期间外部新增 acme：只删脚本记录的那条，外部 acme 保留
+  : >"$_cron_b"; : >"$_cron_del"
+  printf '%s\n' '0 1 * * * /usr/bin/keep' "$_acme_new" "$_acme_ext" >"$_cron_n"
+  printf '%s\n' "$_acme_new" >"$_cron_add"
+  _cron_empty_out="$(merge_crontab_rollback "$_cron_b" "$_cron_n" "$_cron_add" "$_cron_del")"
+  grep -qxF '0 1 * * * /usr/bin/keep' <<<"$_cron_empty_out" \
+    || die "self-test 失败：空 crontab 合并不应吞当前行"
+  grep -qxF "$_acme_ext" <<<"$_cron_empty_out" \
+    || die "self-test 失败：空 crontab 合并不应误删外部新增 acme 行"
+  grep -qxF "$_acme_new" <<<"$_cron_empty_out" \
+    && die "self-test 失败：空 crontab 合并应撤销脚本新增 acme 行"
+  # 外部 acme 与脚本行完全相同：只删脚本那一条计数，外部那条保留
+  printf '%s\n' "$_acme_new" "$_acme_new" >"$_cron_n"
+  _cron_empty_out="$(merge_crontab_rollback "$_cron_b" "$_cron_n" "$_cron_add" "$_cron_del")"
+  [[ "$(grep -cxF "$_acme_new" <<<"$_cron_empty_out")" == 1 ]] \
+    || die "self-test 失败：同行 acme 应只删脚本计数一条"
+  # 当前表为空：脚本删掉的原 acme 行补回、非 acme 不复活
+  printf '%s\n' '0 1 * * * /usr/bin/keep' "$_acme_old" >"$_cron_b"
+  : >"$_cron_n"; : >"$_cron_add"; printf '%s\n' "$_acme_old" >"$_cron_del"
+  _cron_empty_out="$(merge_crontab_rollback "$_cron_b" "$_cron_n" "$_cron_add" "$_cron_del")"
+  grep -qxF "$_acme_old" <<<"$_cron_empty_out" \
+    || die "self-test 失败：当前表为空应补回脚本删掉的 acme 行"
+  grep -q '/usr/bin/keep' <<<"$_cron_empty_out" \
+    && die "self-test 失败：当前表为空不应复活非 acme 行"
+  # record_acme_cron_diff 差分：只记 acme 行增删，非 acme 变化不记
+  _diff_dir="$(mktemp -d)"; BACKUP_DIR="$_diff_dir"
+  : >"$_diff_dir/crontab-script-added.txt"; : >"$_diff_dir/crontab-script-removed.txt"
+  printf '%s\n' '0 1 * * * /usr/bin/keep' "$_acme_old" >"$_cron_b"
+  printf '%s\n' '0 1 * * * /usr/bin/keep' '0 9 * * * /usr/bin/other' "$_acme_new" >"$_cron_n"
+  record_acme_cron_diff "$_cron_b" "$_cron_n" || die "self-test 失败：record_acme_cron_diff"
+  grep -qxF "$_acme_new" "$_diff_dir/crontab-script-added.txt" \
+    || die "self-test 失败：差分应记录脚本新增 acme 行"
+  grep -qxF "$_acme_old" "$_diff_dir/crontab-script-removed.txt" \
+    || die "self-test 失败：差分应记录脚本删掉 acme 行"
+  grep -q '/usr/bin/other' "$_diff_dir/crontab-script-added.txt" \
+    && die "self-test 失败：差分不应记录非 acme 行"
+  rm -rf "$_diff_dir"; BACKUP_DIR=""
+  rm -f "$_cron_b" "$_cron_n" "$_cron_add" "$_cron_del"
+  # masked unit 完整回滚路径故障注入：原 unit 为 ->目标 的符号链接，安装覆盖后
+  # 中途 die，EXIT trap -> on_install_error -> restore_rollback 恢复链接，
+  # 且绝不能 chmod 链接目标（真实场景即 /dev/null，这里用临时文件模拟并查权限）
+  _rb_root="$(mktemp -d)"; _rb_backup="$(mktemp -d)"; _rb_bin="$(mktemp -d)"
+  mkdir -p "$_rb_root/etc/systemd/system" "$_rb_backup/snapshot"
+  printf 'devnull-sim\n' >"$_rb_root/dev-null"; chmod 666 "$_rb_root/dev-null"
+  ln -s "$_rb_root/dev-null" "$_rb_backup/snapshot/1"
+  printf '1\t-\t1\t/etc/systemd/system/x-ui.service\tlink\n' >"$_rb_backup/manifest.tsv"
+  printf 'x-ui\tmasked\tinactive\t\ncloudflared\tdisabled\tinactive\t\ncron\tdisabled\tinactive\t\n' >"$_rb_backup/services.tsv"
+  : >"$_rb_backup/ufw-before.txt"; : >"$_rb_backup/ufw-rules-before.txt"
+  : >"$_rb_backup/cloudflared-bak-before.txt"
+  : >"$_rb_backup/crontab-before.txt"; echo 0 >"$_rb_backup/crontab-existed"
+  : >"$_rb_backup/crontab-script-added.txt"; : >"$_rb_backup/crontab-script-removed.txt"
+  touch "$_rb_backup/.rollback-ready"
+  # 安装已覆盖 masked 链接为普通 unit 文件
+  printf '[Unit]\nDescription=installed\n' >"$_rb_root/etc/systemd/system/x-ui.service"
+  chmod 644 "$_rb_root/etc/systemd/system/x-ui.service"
+  # 打桩 systemctl/crontab/ufw：is-enabled 读恢复后的链接状态，其余成功
+  cat >"$_rb_bin/systemctl" <<STUB
+#!/usr/bin/env bash
+case "\$1" in
+  is-enabled) [[ -L "$_rb_root/etc/systemd/system/x-ui.service" ]] && echo masked || echo disabled ;;
+  is-active) [[ "\$2" == --quiet ]] && exit 1; echo inactive ;;
+  *) exit 0 ;;
+esac
+STUB
+  printf '#!/usr/bin/env bash\nexit 1\n' >"$_rb_bin/crontab"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$_rb_bin/ufw"
+  chmod +x "$_rb_bin/systemctl" "$_rb_bin/crontab" "$_rb_bin/ufw"
+  (
+    PATH="$_rb_bin:$PATH"
+    ROLLBACK_TEST_ROOT="$_rb_root"; BACKUP_DIR="$_rb_backup"; TMPDIR_WORK="$(mktemp -d)"
+    EXISTING=1; INSTALL_ARMED=1; INSTALL_DONE=0; ROLLBACK_DONE=0; FAIL_LINE=""
+    trap on_exit EXIT; trap 'FAIL_LINE=$LINENO' ERR
+    die "模拟安装中途失败"
+  ) >/dev/null 2>&1 || true
+  [[ -L "$_rb_root/etc/systemd/system/x-ui.service" ]] \
+    || die "self-test 失败：masked unit 回滚后应恢复为符号链接"
+  [[ "$(readlink "$_rb_root/etc/systemd/system/x-ui.service")" == "$_rb_root/dev-null" ]] \
+    || die "self-test 失败：masked unit 回滚链接目标不对"
+  [[ "$(stat -c %a "$_rb_root/dev-null")" == 666 ]] \
+    || die "self-test 失败：回滚 chmod 了 symlink 目标（真实场景会改 /dev/null 权限）"
+  rm -rf "$_rb_root" "$_rb_backup" "$_rb_bin"
+  log "self-test masked unit 完整回滚路径通过：链接恢复且目标权限未改"
   grep -q '/run/systemd/system' "$0" || die "self-test 失败：linked-runtime 应恢复到 /run"
   if grep -q 'rm -rf /root/3x-ui-back''up' "$0"; then
     die "self-test 失败：清理不应通配删备份目录"
@@ -2022,7 +2152,7 @@ if [[ "$IP_MODE" == 1 ]]; then
   log "申请 Lets Encrypt IP 证书（$PUBLIC_IP，shortlived 约 6 天，80 端口验证）"
   # IP 模式邮箱不能是 admin@IP（LE 报 invalidContact），没填邮箱就无邮箱安装
   install_acme "${ACME_EMAIL:-}" || true
-  [[ -x /root/.acme.sh/acme.sh ]] && { /root/.acme.sh/acme.sh --install-cronjob >/dev/null 2>&1 || warn "acme 续期 cron 安装失败：证书不会自动续期，手动执行 /root/.acme.sh/acme.sh --install-cronjob"; }
+  install_acme_cronjob || warn "acme 续期 cron 安装失败：证书不会自动续期，手动执行 /root/.acme.sh/acme.sh --install-cronjob"
   # 清掉旧版本存下的 admin@IP 无效邮箱（LE invalidContact）
   if [[ -d /root/.acme.sh ]]; then
     grep -rlE "ACCOUNT_EMAIL=.*@[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+" \
@@ -2063,7 +2193,7 @@ elif [[ "$IP_MODE" == 0 && ( -n "${CF_API_TOKEN:-}" || "$MODE" == pure ) ]]; the
     log "签发通配证书 *.$DOMAIN（DNS 验证）"
   fi
   install_acme "$ACME_EMAIL" || die "acme.sh 安装失败"
-  [[ -x /root/.acme.sh/acme.sh ]] && { /root/.acme.sh/acme.sh --install-cronjob >/dev/null 2>&1 || warn "acme 续期 cron 安装失败：证书不会自动续期，手动执行 /root/.acme.sh/acme.sh --install-cronjob"; }
+  install_acme_cronjob || warn "acme 续期 cron 安装失败：证书不会自动续期，手动执行 /root/.acme.sh/acme.sh --install-cronjob"
   /root/.acme.sh/acme.sh --set-default-ca --server letsencrypt
   export CF_Token="${CF_API_TOKEN:-}" CF_Zone_ID="${CF_ZONE_ID:-}"
     if [[ "$MODE" == pure && -z "${CF_API_TOKEN:-}" ]]; then
