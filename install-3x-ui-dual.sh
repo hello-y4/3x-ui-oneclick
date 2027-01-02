@@ -64,7 +64,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.29.20"
+SCRIPT_VERSION="2.29.21"
 DRY_RUN=0
 SELF_TEST=0
 SELF_TEST_SCENARIOS=0
@@ -666,6 +666,42 @@ ROLLBACK_PATHS=(
   /root/3x-ui-dual-summary.txt /etc/apt/sources.list.d/cloudflared.list
   /usr/share/keyrings/cloudflare-main.gpg
 )
+# crontab 回滚合并：只撤销安装期间 acme cronjob 对 acme 行的增改，
+# 保留安装期间外部对其他行的增删改（整表覆盖会丢外部修改/复活外部已删行）。
+# $1=安装前 crontab 文件 $2=当前 crontab 文件；合并结果输出到 stdout。
+merge_crontab_rollback() {
+  awk '
+    function is_acme(line) { return (line ~ /acme\.sh/ && line ~ /--cron/) }
+    NR==FNR { before[$0]++; if (is_acme($0)) before_acme[$0]++; next }
+    {
+      # 当前行：非 acme 行全保留（外部修改）；acme 行只保留安装前就有的
+      if (!is_acme($0) || ($0 in before_acme)) { print; kept[$0]++ }
+    }
+    END {
+      # 安装前有、当前被改掉/删掉的 acme 行补回（恢复 acme 原状态）
+      for (line in before_acme) if (!(line in kept)) print line
+    }' "$1" "$2"
+}
+# /usr/bin/x-ui 原文件保护：非本脚本所有的同名命令覆盖前持久备份，
+# 卸载恢复靠此备份（卸载逻辑在 uninstall.sh，需读 bin-backup/x-ui.orig 恢复）。
+# 所有权判定：与上次安装记录的 sha256 一致才算本脚本所有，无记录一律按用户原有处理。
+backup_xui_bin_takeover() {
+  local _bin=/usr/bin/x-ui _bak_dir=/etc/3x-ui-oneclick/bin-backup
+  [[ -e "$_bin" || -L "$_bin" ]] || return 0
+  if [[ -f "$_bin" && -f /etc/3x-ui-oneclick/x-ui-bin.sha256 ]]; then
+    local _recorded _current
+    _recorded="$(awk '{print $1}' /etc/3x-ui-oneclick/x-ui-bin.sha256 2>/dev/null)"
+    _current="$(sha256sum "$_bin" 2>/dev/null | awk '{print $1}')"
+    [[ -n "$_recorded" && "$_recorded" == "$_current" ]] && return 0
+  fi
+  mkdir -p "$_bak_dir" || die "建 /usr/bin/x-ui 备份目录失败，已停止覆盖"
+  chmod 700 "$_bak_dir"
+  if [[ ! -e "$_bak_dir/x-ui.orig" && ! -L "$_bak_dir/x-ui.orig" ]]; then
+    cp -a "$_bin" "$_bak_dir/x-ui.orig" \
+      || die "原有 /usr/bin/x-ui 持久备份失败，已停止覆盖"
+    log "原有 /usr/bin/x-ui 已持久备份到 $_bak_dir/x-ui.orig（卸载时恢复）"
+  fi
+}
 snapshot_rollback() {
   BACKUP_DIR="/root/3x-ui-backup-$(date +%Y%m%d%H%M%S)"
   mkdir -p "$BACKUP_DIR/snapshot"; chmod 700 "$BACKUP_DIR"
@@ -796,13 +832,26 @@ restore_rollback() {
     grep -qxF "$_bak" "$BACKUP_DIR/cloudflared-bak-before.txt" 2>/dev/null && continue
     rm -f "$_bak" || rb_fail "删除本次 cloudflared 源备份 $_bak"
   done
-  if [[ "$(cat "$BACKUP_DIR/crontab-existed" 2>/dev/null)" == 1 ]]; then
-    crontab "$BACKUP_DIR/crontab-before.txt" 2>/dev/null || rb_fail "恢复 root crontab"
-  elif crontab -l 2>/dev/null | grep -q 'acme.sh'; then
-    # 原无 crontab：只摘 acme 行，摘空则删 crontab，不碰其他行
-    local _cron_left; _cron_left="$(crontab -l 2>/dev/null | grep -v 'acme.sh' || true)"
-    if [[ -n "$_cron_left" ]]; then printf '%s\n' "$_cron_left" | crontab - 2>/dev/null || rb_fail "摘除 acme cron 行"
-    else crontab -r 2>/dev/null || rb_fail "删除本次新建 root crontab"; fi
+  # crontab 合并回滚：不整表覆盖，只撤销 acme 行的增改，保留安装期间外部修改
+  local _cron_now="$BACKUP_DIR/crontab-now.txt" _cron_merged="$BACKUP_DIR/crontab-merged.txt"
+  if crontab -l >"$_cron_now" 2>/dev/null; then
+    if merge_crontab_rollback "$BACKUP_DIR/crontab-before.txt" "$_cron_now" >"$_cron_merged"; then
+      if [[ -s "$_cron_merged" ]]; then
+        crontab "$_cron_merged" 2>/dev/null || rb_fail "合并恢复 root crontab"
+      elif [[ "$(cat "$BACKUP_DIR/crontab-existed" 2>/dev/null)" != 1 ]]; then
+        crontab -r 2>/dev/null || rb_fail "删除本次新建 root crontab"
+      else
+        crontab "$_cron_merged" 2>/dev/null || rb_fail "合并恢复 root crontab（空表）"
+      fi
+    else
+      rb_fail "合并 root crontab（保留当前表未改动，快照在 $BACKUP_DIR）"
+    fi
+  elif [[ "$(cat "$BACKUP_DIR/crontab-existed" 2>/dev/null)" == 1 ]]; then
+    # 当前无 crontab（安装期间被外部删除？）：只补回安装前的 acme 行，不复活其他行
+    grep -E 'acme\.sh.*--cron' "$BACKUP_DIR/crontab-before.txt" >"$_cron_merged" || true
+    if [[ -s "$_cron_merged" ]]; then
+      crontab "$_cron_merged" 2>/dev/null || rb_fail "补回 acme cron 行"
+    fi
   fi
   if [[ -n "$_pending_keep" ]]; then
     mkdir -p /etc/3x-ui-oneclick 2>/dev/null || true
@@ -1083,6 +1132,25 @@ if [[ "$SELF_TEST" == 1 ]]; then
   fi
   grep -q 'dns-before.tsv' "$0" || die "self-test 失败：DNS 应记录原记录供回滚"
   grep -q 'crontab-before' "$0" || die "self-test 失败：应记录 root crontab 原状态"
+  grep -q '^merge_crontab_rollback()' "$0" || die "self-test 失败：crontab 回滚应合并而非整表覆盖"
+  grep -q '^backup_xui_bin_takeover()' "$0" || die "self-test 失败：/usr/bin/x-ui 应有原文件保护"
+  grep -q 'systemctl cat x-ui.service' "$0" || die "self-test 失败：续期回调应只重启存在的服务"
+  # crontab 合并行为测试：外部新增行保留、外部删行不复活、安装新增 acme 行撤销、原 acme 行恢复
+  _cron_b="$(mktemp)"; _cron_n="$(mktemp)"
+  printf '%s\n' '0 1 * * * /usr/bin/keep' '0 2 * * * /usr/bin/deleted-externally' \
+    '30 0 * * * "/root/.acme.sh"/acme.sh --cron --home "/root/.acme.sh"' >"$_cron_b"
+  printf '%s\n' '0 1 * * * /usr/bin/keep' '0 3 * * * /usr/bin/added-externally' \
+    '15 0 * * * "/root/.acme.sh"/acme.sh --cron --home "/root/.acme.sh"' >"$_cron_n"
+  _cron_out="$(merge_crontab_rollback "$_cron_b" "$_cron_n")"
+  rm -f "$_cron_b" "$_cron_n"
+  grep -qxF '0 3 * * * /usr/bin/added-externally' <<<"$_cron_out" \
+    || die "self-test 失败：crontab 合并应保留外部新增行"
+  grep -q 'deleted-externally' <<<"$_cron_out" \
+    && die "self-test 失败：crontab 合并不应复活外部已删行"
+  grep -qxF '30 0 * * * "/root/.acme.sh"/acme.sh --cron --home "/root/.acme.sh"' <<<"$_cron_out" \
+    || die "self-test 失败：crontab 合并应恢复原 acme 行"
+  grep -q '^15 0' <<<"$_cron_out" \
+    && die "self-test 失败：crontab 合并应撤销安装改动的 acme 行"
   grep -q '/run/systemd/system' "$0" || die "self-test 失败：linked-runtime 应恢复到 /run"
   if grep -q 'rm -rf /root/3x-ui-back''up' "$0"; then
     die "self-test 失败：清理不应通配删备份目录"
@@ -1877,7 +1945,8 @@ ensure_ufw_80() {
 }
 # ---------- 节点证书（acme.sh + DNS 验证 / IP 自签） ----------
 CERT_DIR="/etc/ssl/node"; CERT_KEY="$CERT_DIR/key.pem"; CERT_FULLCHAIN="$CERT_DIR/fullchain.pem"
-CERT_RELOADCMD="systemctl restart x-ui || true"
+# 续期回调只重启实际存在的服务：unit 不存在明示跳过，存在但重启失败返回非零不静默
+CERT_RELOADCMD='if systemctl cat x-ui.service >/dev/null 2>&1; then systemctl restart x-ui.service; else echo "x-ui.service 不存在，跳过续期重启" >&2; fi'
 if [[ "$IP_MODE" == 1 ]]; then
   mkdir -p /etc/ssl/node
   _ip_cert_ok=0
@@ -2013,19 +2082,29 @@ _expected="$(awk '{print $1}' "$TMPDIR_WORK/x-ui.tar.gz.sha256")"
 _actual="$(sha256sum "$TMPDIR_WORK/x-ui.tar.gz" | awk '{print $1}')"
 [[ "${_expected,,}" == "$_actual" ]] \
   || die "3x-ui 安装包校验和不匹配，已停止"
-log "安装包校验和验证通过"
+# 供应链边界：sha256 与安装包同渠道（同一 Release/镜像）取得，只能证明下载未损坏、
+# 包与校验文件一致，不能独立证明发布来源可信；上游未提供独立签名时信任锚是 HTTPS+GitHub 账号。
+log "安装包校验和验证通过（同渠道校验，防损坏非独立来源认证）"
 tar -xzf "$TMPDIR_WORK/x-ui.tar.gz" -C "$TMPDIR_WORK"
 [[ -x "$TMPDIR_WORK/x-ui/x-ui" ]] || die "3x-ui 安装包结构异常"
 
 if [[ "$EXISTING" == 1 ]]; then
   systemctl stop x-ui || true
 fi
-rm -rf /usr/local/x-ui /usr/bin/x-ui
+rm -rf /usr/local/x-ui
 chmod +x "$TMPDIR_WORK/x-ui/x-ui" \
   "$TMPDIR_WORK"/x-ui/bin/xray-linux-* 2>/dev/null || true
 _sh="$(find "$TMPDIR_WORK" -maxdepth 3 -name 'x-ui.sh' | head -1)"
 if [[ -n "$_sh" ]]; then
-  chmod +x "$_sh"; cp "$_sh" /usr/bin/x-ui
+  backup_xui_bin_takeover
+  rm -f /usr/bin/x-ui
+  chmod +x "$_sh"; cp "$_sh" /usr/bin/x-ui && chmod +x /usr/bin/x-ui
+  mkdir -p /etc/3x-ui-oneclick
+  sha256sum /usr/bin/x-ui > /etc/3x-ui-oneclick/x-ui-bin.sha256 2>/dev/null \
+    || warn "记录 /usr/bin/x-ui 所有权哈希失败：下次重装会按用户原有文件备份保护"
+elif [[ -e /usr/bin/x-ui || -L /usr/bin/x-ui ]]; then
+  # 包内无管理脚本时不删现有命令（可能是用户原有的），明示保留
+  warn "安装包内无 x-ui.sh，保留现有 /usr/bin/x-ui 不动"
 fi
 # unit 接管：原有同名 unit 若非本脚本标记，先持久备份（卸载恢复用），不直接覆盖丢失
 backup_unit_takeover() { # $1=unit 路径；接管前持久备份原文件+原 enabled/active 状态
@@ -2589,6 +2668,8 @@ elif [[ "$MODE" == tunnel ]]; then
   rm -f /etc/3x-ui-oneclick/reused-tunnel
 log "安装 cloudflared"
 mkdir -p --mode=0755 /usr/share/keyrings
+# 供应链边界：apt 签名密钥经 HTTPS 从 Cloudflare 官方域名取得，未固定指纹比对，
+# 后续 apt 包签名验证的可信度以这次密钥下载为准（信任锚是 HTTPS+pkg.cloudflare.com）。
 curl -fsSL --connect-timeout 10 --max-time 60 --retry 3 --retry-max-time 180 https://pkg.cloudflare.com/cloudflare-main.gpg \
   >/usr/share/keyrings/cloudflare-main.gpg
 echo 'deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main' \
