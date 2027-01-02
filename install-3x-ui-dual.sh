@@ -64,7 +64,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.29.19"
+SCRIPT_VERSION="2.29.20"
 DRY_RUN=0
 SELF_TEST=0
 SELF_TEST_SCENARIOS=0
@@ -127,6 +127,24 @@ ufw_rule_exists() { # $1=端口/协议 如 443/tcp
 }
 # 证书复用前查有效期：至少还剩 1 天才复用
 cert_still_valid() { [[ -f "$1" ]] && openssl x509 -checkend 86400 -noout -in "$1" >/dev/null 2>&1; }
+# 证书 SAN 是否覆盖目标主机（域名精确/单级通配，IP 精确）；无 SAN/解析失败视为不覆盖
+cert_covers_host() { # $1=证书文件 $2=主机名或IP
+  [[ -f "$1" && -n "${2:-}" ]] || return 1
+  local _san _entry _host="${2,,}"
+  _san="$(openssl x509 -in "$1" -noout -ext subjectAltName 2>/dev/null)" \
+    || _san="$(openssl x509 -in "$1" -noout -text 2>/dev/null | grep -A1 'Subject Alternative Name')"
+  [[ -n "$_san" ]] || return 1
+  while IFS= read -r _entry; do
+    _entry="${_entry//[[:space:]]/}"; _entry="${_entry,,}"
+    case "$_entry" in
+      "dns:$_host"|"ipaddress:$_host"|"ip:$_host") return 0 ;;
+      dns:\*.*)
+        local _suffix="${_entry#dns:\*.}" _first="${_host%%.*}" _rest="${_host#*.}"
+        [[ "$_rest" == "$_suffix" && -n "$_first" && "$_host" == *.* ]] && return 0 ;;
+    esac
+  done < <(tr ',' '\n' <<<"$_san" | grep -oiE '(DNS|IP Address|IP):[^,[:space:]]+' | sed 's/IP Address:/IP:/I')
+  return 1
+}
 # acme.sh 固定版本安装：下载官方 release tarball，校验包结构/版本再装。
 # 注意：固定版本+结构检查+记录下载包 sha256 只是版本与完整性记录，
 # 上游无独立签名/预期哈希可比对，不构成独立来源认证（HTTPS 传输信任 GitHub）。
@@ -719,6 +737,9 @@ restore_rollback() {
     done <"$BACKUP_DIR/ufw-rules-this-run.txt"
   fi
   systemctl stop x-ui cloudflared >/dev/null 2>&1 || true
+  for _svc in x-ui cloudflared; do
+    systemctl is-active --quiet "$_svc" 2>/dev/null && rb_fail "回滚前停止服务 $_svc（仍在运行，文件恢复可能被占用）"
+  done
   while IFS=$'\t' read -r exists mode idx path; do
     # 删除白名单：路径非空且只允许脚本自有范围，manifest 被污染也不扩散
     case "$path" in
@@ -757,7 +778,7 @@ restore_rollback() {
           rb_fail "服务 $svc 原为 $enabled 但 FragmentPath 不可用（${fragment:-空}），链接未恢复"
         fi ;;
       not-found) systemctl stop "$svc" >/dev/null 2>&1 || true; systemctl disable "$svc" >/dev/null 2>&1 || true
-        rm -f "/etc/systemd/system/multi-user.target.wants/$svc.service" ;;
+        rb_run "删残留 wants 链接 $svc" rm -f "/etc/systemd/system/multi-user.target.wants/$svc.service" ;;
       disabled) rb_run "disable $svc" systemctl disable "$svc" ;;
       *) rb_fail "服务 $svc 原状态 $enabled 无完整恢复策略（static/indirect/generated/transient，未强行改动）" ;;
     esac
@@ -1095,6 +1116,23 @@ if [[ "$SELF_TEST" == 1 ]]; then
   grep -q '重查远端状态' "$0" || die "self-test 失败：DNS POST 失败应重查"
   grep -q 'WARP 注册中间状态持久化失败，已停止' "$0" || die "self-test 失败：WARP pending 保存失败应停"
   grep -q 'SCEN_TOTAL_TIMEOUT' "$0" || die "self-test 失败：场景测试应有总超时"
+  grep -q '^cert_covers_host()' "$0" || die "self-test 失败：缺证书 SAN 覆盖检查"
+  grep -q '证书 SAN 不覆盖' "$0" || die "self-test 失败：证书域名不一致应停安装"
+  # 证书 SAN 行为测试：临时自签通配+IP 证书实测覆盖判断
+  if command -v openssl >/dev/null; then
+    _ct="$(mktemp -d)"
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 \
+      -keyout "$_ct/k.pem" -out "$_ct/c.pem" -subj "/CN=*.example.com" \
+      -addext "subjectAltName=DNS:*.example.com,DNS:example.com,IP:203.0.113.7" >/dev/null 2>&1 \
+      || die "self-test 失败：生成测试证书"
+    cert_covers_host "$_ct/c.pem" mb.example.com || die "self-test 失败：通配 SAN 应覆盖 mb.example.com"
+    cert_covers_host "$_ct/c.pem" example.com || die "self-test 失败：SAN 应覆盖 example.com"
+    cert_covers_host "$_ct/c.pem" 203.0.113.7 || die "self-test 失败：IP SAN 应覆盖"
+    cert_covers_host "$_ct/c.pem" other.org && die "self-test 失败：SAN 不应覆盖 other.org"
+    cert_covers_host "$_ct/c.pem" a.b.example.com && die "self-test 失败：通配不应覆盖多级子域"
+    rm -rf "$_ct"
+    log "self-test 证书 SAN 覆盖行为测试通过"
+  fi
   bash -n "$0"
   log "self-test 通过：入站 JSON、完整路由、Geodata 自动更新、Clash 分流、warp-masque 出站、复用 Tunnel 路由合并、语法均正常"
   exit 0
@@ -1556,7 +1594,7 @@ if ! apt-get update -y; then
   fi
 fi
 apt-get install -y -o Dpkg::Options::=--force-confold curl wget tar jq python3 ca-certificates iproute2 openssl cron iptables socat
-systemctl enable --now cron >/dev/null 2>&1 || true
+systemctl enable --now cron >/dev/null 2>&1 || warn "cron 服务启用失败：acme 证书自动续期可能不会运行，手动查 systemctl status cron"
 # ---------- 公网 IP（建 A 记录/汇总要用） ----------
 if [[ -z "${PUBLIC_IP:-}" ]]; then
   PUBLIC_IP="$(curl -4 -fsS --max-time 10 https://api.ipify.org || true)"
@@ -1671,9 +1709,14 @@ if [[ "$MODE" == tunnel && -n "${CF_API_TOKEN:-}" && -n "${CF_ACCOUNT_ID:-}" ]];
     fi
   else
   log "Cloudflare 全自动：Tunnel $TUNNEL_NAME + 路由 + Access"
-  TUNNEL_ID="$(cf_api GET "/accounts/$CF_ACCOUNT_ID/cfd_tunnel?name=$TUNNEL_NAME" 2>/dev/null \
-    | jq -r '[.result[]? | select(.deleted_at == null)][0].id // empty' 2>/dev/null || true)"
-  if [[ -z "$TUNNEL_ID" ]]; then
+  _tun_resp="$(cf_api GET "/accounts/$CF_ACCOUNT_ID/cfd_tunnel?name=$TUNNEL_NAME" 2>/dev/null)" || _tun_resp=""
+  if [[ -z "$_tun_resp" ]] || ! jq -e '.success == true' <<<"$_tun_resp" >/dev/null 2>&1; then
+    warn "Tunnel 查询失败（无法确认是否已存在），不盲目新建防重复，改为手动"
+    _cf_ok=0; TUNNEL_ID=""
+  else
+    TUNNEL_ID="$(jq -r '[.result[]? | select(.deleted_at == null)][0].id // empty' <<<"$_tun_resp")"
+  fi
+  if [[ "$_cf_ok" == 1 && -z "$TUNNEL_ID" ]]; then
     jq -n --arg name "$TUNNEL_NAME" '{name:$name, config_src:"cloudflare"}' \
       >"$TMPDIR_WORK/tunnel.json"
     TUNNEL_ID="$(cf_api POST "/accounts/$CF_ACCOUNT_ID/cfd_tunnel" "$TMPDIR_WORK/tunnel.json" 2>/dev/null \
@@ -1704,11 +1747,13 @@ if [[ "$MODE" == tunnel && -n "${CF_API_TOKEN:-}" && -n "${CF_ACCOUNT_ID:-}" ]];
         '{config:{ingress:($routes + [{service:"http_status:404"}])}}' \
         >"$TMPDIR_WORK/ingress.json"
     fi
+    _ingress_ok=1
     if [[ -s "$TMPDIR_WORK/ingress.json" ]] && cf_api PUT "/accounts/$CF_ACCOUNT_ID/cfd_tunnel/$TUNNEL_ID/configurations" \
       "$TMPDIR_WORK/ingress.json" 2>/dev/null | jq -e '.success' >/dev/null; then
       log "Tunnel 路由已写：$PANEL_HOST->$PANEL_PORT，$SUB_HOST->$SUB_PORT$([[ "$REUSED_TUNNEL" == 1 ]] && echo '（原有路由保留）')"
     else
       warn "Tunnel 路由写入失败，稍后在后台手动加两条 Public Hostname"
+      _ingress_ok=0
     fi
     for _h in "$PANEL_HOST" "$SUB_HOST"; do
       _cname_before="$(cf_api GET "/zones/$CF_ZONE_ID/dns_records?name=$_h")" \
@@ -1765,22 +1810,35 @@ if [[ "$MODE" == tunnel && -n "${CF_API_TOKEN:-}" && -n "${CF_ACCOUNT_ID:-}" ]];
     done
     # Access：策略 3x-ui（Allow 本人邮箱）+ 面板应用；订阅域名不建
     _access_err=""
-    _resp="$(cf_api GET "/accounts/$CF_ACCOUNT_ID/access/policies" 2>/dev/null || true)"
+    _resp="$(cf_api GET "/accounts/$CF_ACCOUNT_ID/access/policies" 2>/dev/null)" || _resp=""
+    if [[ -z "$_resp" ]] || ! jq -e '.success == true' <<<"$_resp" >/dev/null 2>&1; then
+      warn "Access 策略查询失败（无法确认是否已存在），不盲目新建，稍后手动建"
+      _resp='{"result":[]}'; _access_query_failed=1
+    fi
     _policy_id="$(jq -r --arg n "$TUNNEL_NAME" '[.result[]? | select(.name == $n)][0].id // empty' <<<"$_resp" 2>/dev/null || true)"
     [[ -n "$_policy_id" ]] || _access_err="$(jq -c '.errors // empty' <<<"$_resp" 2>/dev/null || true)"
     jq -n --arg email "$ACCESS_EMAIL" --arg name "$TUNNEL_NAME" \
       '{name:$name, decision:"allow", include:[{email:{email:$email}}]}' \
       >"$TMPDIR_WORK/policy.json"
-    if [[ -n "$_policy_id" ]]; then
-      cf_api PUT "/accounts/$CF_ACCOUNT_ID/access/policies/$_policy_id" \
-        "$TMPDIR_WORK/policy.json" >/dev/null 2>&1 || true
+    if [[ "${_access_query_failed:-0}" == 1 ]]; then
+      _policy_id=""
+    elif [[ -n "$_policy_id" ]]; then
+      if ! cf_api PUT "/accounts/$CF_ACCOUNT_ID/access/policies/$_policy_id" \
+          "$TMPDIR_WORK/policy.json" 2>/dev/null | jq -e '.success == true' >/dev/null; then
+        warn "Access 策略更新失败（原策略可能未含 $ACCESS_EMAIL），稍后手动核对"
+        _access_err="policy update failed"; _policy_id=""
+      fi
     else
       _resp="$(cf_api POST "/accounts/$CF_ACCOUNT_ID/access/policies" \
         "$TMPDIR_WORK/policy.json" 2>/dev/null || true)"
       _policy_id="$(jq -r '.result.id // empty' <<<"$_resp" 2>/dev/null || true)"
       [[ -n "$_policy_id" ]] || _access_err="$(jq -c '.errors // .' <<<"$_resp" 2>/dev/null || true)"
     fi
-    _resp="$(cf_api GET "/accounts/$CF_ACCOUNT_ID/access/apps" 2>/dev/null || true)"
+    _resp="$(cf_api GET "/accounts/$CF_ACCOUNT_ID/access/apps" 2>/dev/null)" || _resp=""
+    if [[ -z "$_resp" ]] || ! jq -e '.success == true' <<<"$_resp" >/dev/null 2>&1; then
+      warn "Access 应用查询失败（无法确认是否已存在），不盲目新建，稍后手动建"
+      _resp='{"result":[]}'; _policy_id=""
+    fi
     _app_id="$(jq -r --arg d "$PANEL_HOST" \
           '[.result[]? | select(.domain == $d)][0].id // empty' <<<"$_resp" 2>/dev/null || true)"
     if [[ -n "$_policy_id" && -z "$_app_id" ]]; then
@@ -1792,7 +1850,7 @@ if [[ "$MODE" == tunnel && -n "${CF_API_TOKEN:-}" && -n "${CF_ACCOUNT_ID:-}" ]];
       _app_id="$(jq -r '.result.id // empty' <<<"$_resp" 2>/dev/null || true)"
       [[ -n "$_app_id" ]] || _access_err="$(jq -c '.errors // .' <<<"$_resp" 2>/dev/null || true)"
     fi
-    if [[ -n "$_app_id" ]]; then
+    if [[ -n "$_app_id" && "${_ingress_ok:-1}" == 1 ]]; then
       CF_AUTO_OK=1
       log "Access 已建：$PANEL_HOST（策略 3x-ui，仅 $ACCESS_EMAIL）；$SUB_HOST 不加 Access"
     else
@@ -1809,8 +1867,12 @@ ensure_ufw_80() {
   ACME_STANDALONE=1
   if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
     ufw_rule_exists "80/tcp" || UFW_80_NEW=1
-    ufw allow 80/tcp >/dev/null 2>&1 || true
-    log "ufw 已放行 TCP 80（证书验证与续期，保留规则）"
+    if ufw allow 80/tcp >/dev/null 2>&1; then
+      log "ufw 已放行 TCP 80（证书验证与续期，保留规则）"
+    else
+      UFW_80_NEW=0
+      warn "ufw 放行 TCP 80 失败：HTTP-01 验证/续期可能失败，手动执行 ufw allow 80/tcp"
+    fi
   fi
 }
 # ---------- 节点证书（acme.sh + DNS 验证 / IP 自签） ----------
@@ -1822,7 +1884,7 @@ if [[ "$IP_MODE" == 1 ]]; then
   log "申请 Lets Encrypt IP 证书（$PUBLIC_IP，shortlived 约 6 天，80 端口验证）"
   # IP 模式邮箱不能是 admin@IP（LE 报 invalidContact），没填邮箱就无邮箱安装
   install_acme "${ACME_EMAIL:-}" || true
-  /root/.acme.sh/acme.sh --install-cronjob >/dev/null 2>&1 || true
+  [[ -x /root/.acme.sh/acme.sh ]] && { /root/.acme.sh/acme.sh --install-cronjob >/dev/null 2>&1 || warn "acme 续期 cron 安装失败：证书不会自动续期，手动执行 /root/.acme.sh/acme.sh --install-cronjob"; }
   # 清掉旧版本存下的 admin@IP 无效邮箱（LE invalidContact）
   if [[ -d /root/.acme.sh ]]; then
     grep -rlE "ACCOUNT_EMAIL=.*@[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+" \
@@ -1862,7 +1924,7 @@ elif [[ "$IP_MODE" == 0 && ( -n "${CF_API_TOKEN:-}" || "$MODE" == pure ) ]]; the
     log "签发通配证书 *.$DOMAIN（DNS 验证）"
   fi
   install_acme "$ACME_EMAIL" || die "acme.sh 安装失败"
-  /root/.acme.sh/acme.sh --install-cronjob >/dev/null 2>&1 || true
+  [[ -x /root/.acme.sh/acme.sh ]] && { /root/.acme.sh/acme.sh --install-cronjob >/dev/null 2>&1 || warn "acme 续期 cron 安装失败：证书不会自动续期，手动执行 /root/.acme.sh/acme.sh --install-cronjob"; }
   /root/.acme.sh/acme.sh --set-default-ca --server letsencrypt
   export CF_Token="${CF_API_TOKEN:-}" CF_Zone_ID="${CF_ZONE_ID:-}"
     if [[ "$MODE" == pure && -z "${CF_API_TOKEN:-}" ]]; then
@@ -2023,6 +2085,7 @@ WantedBy=multi-user.target
 UNIT
 fi
 mv "$TMPDIR_WORK/x-ui" /usr/local/
+[[ -x /usr/local/x-ui/x-ui ]] || die "3x-ui 主程序不可执行（/usr/local/x-ui/x-ui），已停止"
 mkdir -p /etc/x-ui
 systemctl daemon-reload
 systemctl enable x-ui >/dev/null
@@ -2035,6 +2098,24 @@ BASE_PATH="${BASE_PATH#/}"; BASE_PATH="${BASE_PATH%/}"
 CERT_FILE=""; KEY_FILE=""
 [[ -f /etc/ssl/node/fullchain.pem && -f /etc/ssl/node/key.pem ]] && \
   { CERT_FILE=/etc/ssl/node/fullchain.pem; KEY_FILE=/etc/ssl/node/key.pem; }
+# 证书域名一致性：面板/订阅（纯版直连用证书）与节点 Hy2 的主机名必须被 SAN 覆盖，
+# 否则浏览器/客户端必然报证书不匹配；旧证书复用错域名时在此停，不带病完成
+if [[ -n "$CERT_FILE" ]]; then
+  cert_still_valid "$CERT_FILE" || die "节点证书已过期或 1 天内到期（$CERT_FILE），已停止；删旧证书重跑或手动续期"
+  if [[ "$MODE" == pure ]]; then
+    for _ch in "$PANEL_HOST" "$SUB_HOST"; do
+      cert_covers_host "$CERT_FILE" "$_ch" \
+        || die "证书 SAN 不覆盖面板/订阅域名 $_ch（证书 $CERT_FILE），已停止；检查证书签发域名后重跑"
+    done
+  fi
+  if [[ "$NEED_HY2" == 1 ]]; then
+    cert_covers_host "$CERT_FILE" "$NODE_HOST" \
+      || die "证书 SAN 不覆盖节点域名 $NODE_HOST（Hy2 将报证书不匹配），已停止；Tunnel 版需通配证书 *.$DOMAIN"
+  fi
+  log "证书 SAN 覆盖检查通过（面板/订阅/节点域名与证书一致）"
+elif [[ "$NEED_HY2" == 1 ]]; then
+  die "Hy2 需要节点证书但 /etc/ssl/node 无证书（Tunnel 版无 CF token 时不会自动签发），已停止；提供 CF_API_TOKEN 或先手动放证书再重跑"
+fi
 if [[ "$MODE" == tunnel ]]; then
   PANEL_LISTEN="127.0.0.1"; SUB_LISTEN="127.0.0.1"
   PANEL_CERT=""; PANEL_KEY=""; SUB_CERT=""; SUB_KEY=""
@@ -2102,6 +2183,7 @@ Clash 订阅:  $SUB_BASE/$CLASH_PATH/${SUB_ID:-（尚未生成）}（含分流�
 节点域名:   $NODE_HOST（灰云 A -> $PUBLIC_IP）
 节点模式:   $NODE_MODE（端口 $NODE_PORT）
 出口:       ${EXIT_TAG:-direct}（WARP_MODE=$WARP_MODE）${WARP_FAIL:+ 失败原因: $WARP_FAIL}
+${TUNNEL_FAIL:+Tunnel 异常: $TUNNEL_FAIL}
 路由:       $ROUTING_MODE（完整 10 条，Geodata 每天 04:00 从 Loyalsoldier 自动更新）
 客户端 UUID: ${CLIENT_UUID:-（尚未生成）}
 subId:      ${SUB_ID:-（尚未生成）}
@@ -2428,9 +2510,12 @@ PYEOF2
       sleep 3
       if ! systemctl is-active --quiet x-ui || ! pgrep -f 'xray-linux' >/dev/null; then
         warn "路由写入后 Xray 异常，回滚原模板"
-        api_post_xray_update "$TMPDIR_WORK/xray-rb.json" "$TMPDIR_WORK/xray-new.json.orig" || true
+        if api_post_xray_update "$TMPDIR_WORK/xray-rb.json" "$TMPDIR_WORK/xray-new.json.orig"; then
+          warn "路由已回滚为面板默认，稍后在面板里手动核对 geodata 分类与 warp-masque 出站"
+        else
+          warn "路由回滚写入也失败：Xray 模板可能处于异常状态，手动到面板核对模板后重启"
+        fi
         systemctl restart x-ui; wait_panel; api_login
-        warn "路由已回滚为面板默认，稍后在面板里手动核对 geodata 分类与 warp-masque 出站"
         EXIT_TAG="direct（路由已回滚）"
       fi
     else
@@ -2529,8 +2614,11 @@ if [[ -n "${TUNNEL_TOKEN:-}" ]]; then
     cloudflared service install "$TUNNEL_TOKEN" \
       || warn "Tunnel 注册失败（token 可能无效），其余配置不受影响，换 token 后手动执行 cloudflared service install <token>"
   fi
-  systemctl enable cloudflared >/dev/null 2>&1 || true
-  systemctl restart cloudflared || true
+  systemctl enable cloudflared >/dev/null 2>&1 || warn "cloudflared 开机自启设置失败，重启后 Tunnel 可能不自动恢复"
+  if ! systemctl restart cloudflared || ! systemctl is-active --quiet cloudflared; then
+    TUNNEL_FAIL="cloudflared 服务未运行（查 journalctl -u cloudflared -n 50），面板/订阅经 Tunnel 不可达"
+    warn "$TUNNEL_FAIL"
+  fi
 else
   warn "未提供 Tunnel token：稍后手动执行 cloudflared service install <token>"
 fi
@@ -2546,14 +2634,17 @@ else
   ss -tlnp | grep -E "[:.]($PANEL_PORT|$SUB_PORT)\b" || \
     warn "面板/订阅端口未确认监听，查 ss -tlnp"
 fi
-if [[ "$NEED_XHTTP" == 1 ]]; then
-  ss -tln | grep -qE "[:.]$NODE_PORT\b" && log "TCP $NODE_PORT 正在监听" \
-    || warn "TCP $NODE_PORT 未监听，查 journalctl -u x-ui -n 50"
-fi
-if [[ "$NEED_HY2" == 1 ]]; then
-  ss -uln | grep -qE "[:.]$NODE_PORT\b" && log "UDP $NODE_PORT 正在监听" \
-    || warn "UDP $NODE_PORT 未监听，查 journalctl -u x-ui -n 50"
-fi
+# 节点端口未监听=节点不可用，不能报成功：重试等 Xray 起，仍无则停并回滚
+for _try in $(seq 1 10); do
+  _node_ok=1
+  [[ "$NEED_XHTTP" == 1 ]] && { ss -tln | grep -qE "[:.]$NODE_PORT\b" || _node_ok=0; }
+  [[ "$NEED_HY2" == 1 ]] && { ss -uln | grep -qE "[:.]$NODE_PORT\b" || _node_ok=0; }
+  [[ "$_node_ok" == 1 ]] && break
+  sleep 1
+done
+[[ "$NEED_XHTTP" == 1 ]] && log "TCP $NODE_PORT 正在监听"
+[[ "$NEED_HY2" == 1 ]] && log "UDP $NODE_PORT 正在监听"
+[[ "$_node_ok" == 1 ]] || die "节点端口 $NODE_PORT 未监听（Xray 入站未生效），已停止并回滚，查 journalctl -u x-ui -n 50"
 SUB_SCHEME="http"; [[ "$MODE" == pure && -n "$CERT_FILE" ]] && SUB_SCHEME="https"
 sub_code="$(curl -sk -o /dev/null -w '%{http_code}' --max-time 5 \
   -H "Host: $SUB_HOST" "$SUB_SCHEME://127.0.0.1:$SUB_PORT/$SUB_PATH/$SUB_ID" || true)"
@@ -2584,26 +2675,33 @@ _old_rules=""
 _ufw_active=0
 command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active" && _ufw_active=1
 if [[ "$_ufw_active" == 1 ]]; then
-  {
-    [[ -n "$_old_rules" ]] && printf '%s\n' "$_old_rules"
-    for _rule in "${_desired_rules[@]}"; do
-      if grep -qx "$_rule" <<<"$_old_rules"; then
-        echo "$_rule"  # 以前脚本建的，继续记录
-      elif ufw_rule_exists "$_rule"; then
-        : # 用户原有规则，不记录
-      else
-        echo "$_rule"  # 本次新建，记录
-      fi
-    done
-  } | sort -u >/etc/3x-ui-oneclick/ufw-rules.txt.tmp && mv /etc/3x-ui-oneclick/ufw-rules.txt.tmp /etc/3x-ui-oneclick/ufw-rules.txt || true
+  _recorded_rules="$_old_rules"; _ufw_failed=""
   for _rule in "${_desired_rules[@]}"; do
-    ufw allow "$_rule" >/dev/null 2>&1 || true
+    if grep -qx "$_rule" <<<"$_old_rules"; then
+      ufw allow "$_rule" >/dev/null 2>&1 || _ufw_failed+=" $_rule"
+    elif ufw_rule_exists "$_rule"; then
+      : # 用户原有规则，不记录
+    elif ufw allow "$_rule" >/dev/null 2>&1; then
+      _recorded_rules+=$'\n'"$_rule"  # 本次新建且放行成功才记录
+    else
+      _ufw_failed+=" $_rule"  # 放行失败不记录、不谎报
+    fi
   done
+  if ! printf '%s\n' "$_recorded_rules" | grep -v '^$' | sort -u \
+      >/etc/3x-ui-oneclick/ufw-rules.txt.tmp \
+      || ! mv /etc/3x-ui-oneclick/ufw-rules.txt.tmp /etc/3x-ui-oneclick/ufw-rules.txt; then
+    warn "UFW 规则记录写入失败：卸载时可能无法自动清理本次规则，手动核对 ufw status"
+  fi
   rm -f /etc/3x-ui-oneclick/ufw-ports-pending.txt
-  log "ufw 已放行节点端口（只记录新建规则）"
+  if [[ -n "$_ufw_failed" ]]; then
+    warn "ufw 放行失败:${_ufw_failed}，手动执行 ufw allow 对应端口（云安全组也要放行）"
+  else
+    log "ufw 已放行节点端口（只记录新建规则）"
+  fi
 else
   # 未启用：不写规则记录（旧记录保留不动），只写参考清单
-  printf '%s\n' "${_desired_rules[@]}" | sort -u >/etc/3x-ui-oneclick/ufw-ports-pending.txt || true
+  printf '%s\n' "${_desired_rules[@]}" | sort -u >/etc/3x-ui-oneclick/ufw-ports-pending.txt \
+    || warn "UFW 参考清单写入失败，启用 ufw 后手动放行: ${_desired_rules[*]}"
   warn "ufw 未启用：端口清单写 /etc/3x-ui-oneclick/ufw-ports-pending.txt 供参考（非规则记录，卸载不删）；启用 ufw 后手动放行"
 fi
 cleanup_residuals
