@@ -64,7 +64,7 @@
 # =============================================================================
 set -Eeuo pipefail
 
-SCRIPT_VERSION="2.29.25"
+SCRIPT_VERSION="2.29.26"
 DRY_RUN=0
 SELF_TEST=0
 SELF_TEST_SCENARIOS=0
@@ -127,6 +127,20 @@ ufw_rule_exists() { # $1=端口/协议 如 443/tcp
 }
 # 证书复用前查有效期：至少还剩 1 天才复用
 cert_still_valid() { [[ -f "$1" ]] && openssl x509 -checkend 86400 -noout -in "$1" >/dev/null 2>&1; }
+# 续期回调：x-ui 没在跑（unit 不存在/未启动，含首次安装 --install-cert 时 unit
+# 尚未写入）跳过不判失败；正在跑才重启，重启失败返回非零不静默。此命令会
+# 写进 acme 域名配置，续期时同样生效。
+CERT_RELOADCMD='if systemctl is-active --quiet x-ui.service; then systemctl restart x-ui.service; else echo "x-ui.service 未运行，跳过续期重启" >&2; fi'
+# 证书/凭据文件本身是符号链接时 fail-closed：acme --install-cert、openssl、
+# 重定向写入和 chmod 都会跟随链接改目标文件，停装要求人工换成普通文件。
+assert_files_not_symlink() {
+  local _f
+  for _f in "$@"; do
+    if [[ -L "$_f" ]]; then
+      die "$_f 是符号链接（指向 $(readlink "$_f" 2>/dev/null || echo 未知)）：为防写穿/chmod 目标文件已停止，未改动目标；请人工换成普通文件后重跑"
+    fi
+  done
+}
 # 证书 SAN 是否覆盖目标主机（域名精确/单级通配，IP 精确）；无 SAN/解析失败视为不覆盖
 cert_covers_host() { # $1=证书文件 $2=主机名或IP
   [[ -f "$1" && -n "${2:-}" ]] || return 1
@@ -1353,7 +1367,46 @@ if [[ "$SELF_TEST" == 1 ]]; then
   grep -q 'crontab-before' "$0" || die "self-test 失败：应记录 root crontab 原状态"
   grep -q '^merge_crontab_rollback()' "$0" || die "self-test 失败：crontab 回滚应合并而非整表覆盖"
   grep -q '^backup_xui_bin_takeover()' "$0" || die "self-test 失败：/usr/bin/x-ui 应有原文件保护"
-  grep -q 'systemctl cat x-ui.service' "$0" || die "self-test 失败：续期回调应只重启存在的服务"
+  # 续期回调行为测试：打桩 systemctl，未运行（含 unit 不存在）跳过不判失败，
+  # 在跑重启失败必须非零（旧版 unit 存在但没跑也 restart，首次安装误判失败）
+  _stub_dir="$(mktemp -d)"
+  cat >"$_stub_dir/systemctl" <<'STUB'
+#!/bin/sh
+case "$1" in
+  is-active) [ "$STUB_ACTIVE" = 1 ] ;;
+  restart) exit "${STUB_RESTART_RC:-0}" ;;
+  *) exit 1 ;;
+esac
+STUB
+  chmod +x "$_stub_dir/systemctl"
+  PATH="$_stub_dir:$PATH" STUB_ACTIVE=0 STUB_RESTART_RC=1 bash -c "$CERT_RELOADCMD" 2>/dev/null \
+    || die "self-test 失败：续期回调 unit 未运行应跳过不判失败"
+  if PATH="$_stub_dir:$PATH" STUB_ACTIVE=1 STUB_RESTART_RC=1 bash -c "$CERT_RELOADCMD" 2>/dev/null; then
+    die "self-test 失败：续期回调在跑重启失败应返回非零"
+  fi
+  PATH="$_stub_dir:$PATH" STUB_ACTIVE=1 STUB_RESTART_RC=0 bash -c "$CERT_RELOADCMD" 2>/dev/null \
+    || die "self-test 失败：续期回调在跑重启成功应返回零"
+  rm -rf "$_stub_dir"
+  # 证书文件符号链接 fail-closed：目标内容/权限不变，普通文件放行
+  _link_dir="$(mktemp -d)"; echo keep >"$_link_dir/target.pem"; chmod 644 "$_link_dir/target.pem"
+  ln -s "$_link_dir/target.pem" "$_link_dir/key.pem"
+  if (assert_files_not_symlink "$_link_dir/key.pem") 2>/dev/null; then
+    die "self-test 失败：证书文件为符号链接应拒绝"
+  fi
+  [[ "$(cat "$_link_dir/target.pem")" == keep && "$(stat -c %a "$_link_dir/target.pem")" == 644 ]] \
+    || die "self-test 失败：符号链接检查不应改动目标文件"
+  (assert_files_not_symlink "$_link_dir/target.pem") \
+    || die "self-test 失败：普通证书文件应放行"
+  rm -rf "$_link_dir"
+  # 文件头文档化的环境变量必须真被读取（防 NODE_SUB 式只写文档不读）
+  for _env in MODE DOMAIN PANEL_SUB SUB_SUB NODE_SUB PANEL_PORT SUB_PORT NODE_PORT \
+              NODE_MODE WARP_MODE UDP443_MODE REALITY_DEST REALITY_SNI ROUTING_MODE \
+              XUI_VERSION XUI_SOURCE XUI_MIRROR TUNNEL_TOKEN CF_API_TOKEN CF_ZONE_ID \
+              CF_ACCOUNT_ID ACCESS_EMAIL TUNNEL_NAME REPLACE_TUNNEL ACME_EMAIL \
+              PUBLIC_IP RECONFIGURE ASSUME_YES; do
+    grep -qE '\$\{?'"$_env"'\b|prompt(_sub_required|_port_mix)? '"$_env"'\b' < <(tail -n +62 "$0") \
+      || die "self-test 失败：环境变量 $_env 只在文档里、脚本未读"
+  done
   # crontab 合并行为测试：只撤销脚本记录的新增 acme 行，外部行（含外部 acme）全保留
   _cron_b="$(mktemp)"; _cron_n="$(mktemp)"; _cron_add="$(mktemp)"; _cron_del="$(mktemp)"
   _acme_old='30 0 * * * "/root/.acme.sh"/acme.sh --cron --home "/root/.acme.sh"'
@@ -2409,9 +2462,9 @@ ensure_ufw_80() {
 }
 # ---------- 节点证书（acme.sh + DNS 验证 / IP 自签） ----------
 CERT_DIR="/etc/ssl/node"; CERT_KEY="$CERT_DIR/key.pem"; CERT_FULLCHAIN="$CERT_DIR/fullchain.pem"
-# 续期回调只重启实际存在的服务：unit 不存在明示跳过，存在但重启失败返回非零不静默
-CERT_RELOADCMD='if systemctl cat x-ui.service >/dev/null 2>&1; then systemctl restart x-ui.service; else echo "x-ui.service 不存在，跳过续期重启" >&2; fi'
+# CERT_RELOADCMD 定义见文件前部（未运行跳过、在跑重启失败才非零）
 if [[ "$IP_MODE" == 1 ]]; then
+  assert_files_not_symlink "$CERT_KEY" "$CERT_FULLCHAIN"
   mkdir -p /etc/ssl/node
   _ip_cert_ok=0; SELF_SIGNED_FALLBACK=0
   log "申请 Lets Encrypt IP 证书（$PUBLIC_IP，shortlived 约 6 天，80 端口验证）"
@@ -2449,8 +2502,9 @@ if [[ "$IP_MODE" == 1 ]]; then
       -subj "/CN=$PUBLIC_IP" -addext "subjectAltName=IP:$PUBLIC_IP" >/dev/null 2>&1 \
       || die "自签证书生成失败（需要 openssl）"
   fi
-  chmod 600 /etc/ssl/node/key.pem
-  chmod 644 /etc/ssl/node/fullchain.pem
+  assert_files_not_symlink "$CERT_KEY" "$CERT_FULLCHAIN"
+  chmod 600 "$CERT_KEY"
+  chmod 644 "$CERT_FULLCHAIN"
 elif [[ "$IP_MODE" == 0 && ( -n "${CF_API_TOKEN:-}" || "$MODE" == pure ) ]]; then
   if [[ "$MODE" == pure ]]; then
     log "签发证书 $DOMAIN（DNS 验证）"
@@ -2479,6 +2533,7 @@ elif [[ "$IP_MODE" == 0 && ( -n "${CF_API_TOKEN:-}" || "$MODE" == pure ) ]]; the
       || cert_still_valid "/root/.acme.sh/*.${DOMAIN}_ecc/fullchain.cer" \
       || die "证书签发失败，检查 CF token 权限（Zone Read + DNS Edit）与 Zone ID"
     fi
+  assert_files_not_symlink "$CERT_KEY" "$CERT_FULLCHAIN"
   mkdir -p /etc/ssl/node
   _cert_domain="$([[ "$MODE" == pure ]] && echo "$DOMAIN" || echo "*.$DOMAIN")"
   /root/.acme.sh/acme.sh --install-cert -d "$_cert_domain" \
@@ -2490,8 +2545,9 @@ elif [[ "$IP_MODE" == 0 && ( -n "${CF_API_TOKEN:-}" || "$MODE" == pure ) ]]; the
     --fullchain-file "$CERT_FULLCHAIN" \
     --reloadcmd "$CERT_RELOADCMD" \
   || die "证书安装失败"
-  chmod 600 /etc/ssl/node/key.pem
-  chmod 644 /etc/ssl/node/fullchain.pem
+  assert_files_not_symlink "$CERT_KEY" "$CERT_FULLCHAIN"
+  chmod 600 "$CERT_KEY"
+  chmod 644 "$CERT_FULLCHAIN"
 fi
 
 # ---------- 安装 3x-ui（官方 release 包，手动安装方式） ----------
@@ -2712,6 +2768,7 @@ log "面板已在本机响应"
 # ---------- 汇总（可多次调用，后写覆盖先写） ----------
 write_summary() {
 SUMMARY=/root/3x-ui-dual-summary.txt
+assert_files_not_symlink "$SUMMARY"
 umask 077
 if [[ "$MODE" == tunnel ]]; then
   PANEL_URL="https://$PANEL_HOST/$BASE_PATH/"
